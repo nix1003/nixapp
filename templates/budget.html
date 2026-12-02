@@ -153,10 +153,22 @@
                         </form>
                       </div>
                     {% else %}
-                      <form method="post" action="{{ url_for('budget_ignore') }}">
-                        <input type="hidden" name="key" value="{{ b.key }}"><input type="hidden" name="name" value="{{ b.name }}">
-                        <button class="mini hide" type="submit" title="Not a real bill? Hide it.">Hide</button>
-                      </form>
+                      <div class="rowforms">
+                        <details class="edit"><summary>Edit</summary>
+                          <form class="editform" method="post" action="{{ url_for('budget_detected_edit') }}">
+                            <input type="hidden" name="kind" value="bill"><input type="hidden" name="key" value="{{ b.key }}">
+                            <input type="text" name="name" value="{{ b.name }}" required>
+                            <input type="number" step="0.01" name="amount" value="{{ '%.2f'|format(b.last) }}" required style="width:90px">
+                            <select name="frequency">{% for f in ['Weekly','Biweekly','Monthly','Quarterly','Yearly'] %}<option {{ 'selected' if b.frequency==f }}>{{ f }}</option>{% endfor %}</select>
+                            <input type="text" name="category" list="catlist" value="{{ b.category }}" style="width:110px">
+                            <button class="mini save" type="submit">Save</button>
+                          </form>
+                        </details>
+                        <form method="post" action="{{ url_for('budget_ignore') }}" onsubmit="return confirm('Delete {{ b.name }}?');">
+                          <input type="hidden" name="key" value="{{ b.key }}"><input type="hidden" name="name" value="{{ b.name }}">
+                          <button class="mini del" type="submit">Delete</button>
+                        </form>
+                      </div>
                     {% endif %}
                   </td>
                 </tr>
@@ -204,10 +216,21 @@
                         </form>
                       </div>
                     {% else %}
-                      <form method="post" action="{{ url_for('budget_ignore') }}">
-                        <input type="hidden" name="key" value="{{ i.key }}"><input type="hidden" name="name" value="{{ i.name }}">
-                        <button class="mini hide" type="submit">Hide</button>
-                      </form>
+                      <div class="rowforms">
+                        <details class="edit"><summary>Edit</summary>
+                          <form class="editform" method="post" action="{{ url_for('budget_detected_edit') }}">
+                            <input type="hidden" name="kind" value="income"><input type="hidden" name="key" value="{{ i.key }}">
+                            <input type="text" name="name" value="{{ i.name }}" required>
+                            <input type="number" step="0.01" name="amount" value="{{ '%.2f'|format(i.last) }}" required style="width:90px">
+                            <select name="frequency">{% for f in ['Weekly','Biweekly','Monthly','Quarterly','Yearly'] %}<option {{ 'selected' if i.frequency==f }}>{{ f }}</option>{% endfor %}</select>
+                            <button class="mini save" type="submit">Save</button>
+                          </form>
+                        </details>
+                        <form method="post" action="{{ url_for('budget_ignore') }}" onsubmit="return confirm('Delete {{ i.name }}?');">
+                          <input type="hidden" name="key" value="{{ i.key }}"><input type="hidden" name="name" value="{{ i.name }}">
+                          <button class="mini del" type="submit">Delete</button>
+                        </form>
+                      </div>
                     {% endif %}
                   </td>
                 </tr>

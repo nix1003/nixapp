@@ -1039,6 +1039,28 @@ def budget_item_delete(item_id):
         flash("Removed.")
     return redirect(url_for('budget'))
 
+@app.route('/budget/detected/edit', methods=['POST'])
+def budget_detected_edit():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    kind = request.form.get("kind")
+    key = (request.form.get("key") or "").strip()[:160]
+    name = (request.form.get("name") or "").strip()[:120]
+    freq = request.form.get("frequency") or "Monthly"
+    cat = (request.form.get("category") or "Other").strip()[:60]
+    try:
+        amount = abs(float(request.form.get("amount") or 0))
+    except ValueError:
+        amount = 0.0
+    if kind in ("bill", "income") and name and amount > 0 and freq in BUDGET_FREQS:
+        # Replace the auto-detected item with an editable manual copy at the new numbers.
+        if key and not IgnoredRecurring.query.filter_by(merchant_key=key).first():
+            db.session.add(IgnoredRecurring(merchant_key=key, name=name))
+        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat))
+        db.session.commit()
+        flash(f"Updated {name}.")
+    return redirect(url_for('budget'))
+
 @app.route('/budget/ignore', methods=['POST'])
 def budget_ignore():
     if not _is_admin():
@@ -1071,38 +1093,6 @@ def budget_transactions():
             if not getattr(t, "hidden", False)]
     return render_template('transactions.html', txns=rows,
                            page_title=_get_setting("budget_title", "Budget Planner"))
-
-@app.route('/budget/txn/<int:txn_id>/edit', methods=['POST'])
-def budget_txn_edit(txn_id):
-    if not _is_admin():
-        return redirect(url_for('login'))
-    row = db.session.get(PlaidTransaction, txn_id)
-    if row:
-        direction = request.form.get("direction", "out")
-        try:
-            amt = abs(float(request.form.get("amount") or 0))
-        except ValueError:
-            amt = abs(row.amount or 0)
-        row.amount = amt if direction == "out" else -amt   # stored: positive = money out
-        name = (request.form.get("name") or row.name or "").strip()[:500]
-        row.name = name
-        row.merchant_name = name[:255]
-        row.category = (request.form.get("category") or row.category or "Other").strip()[:255]
-        row.edited = True
-        db.session.commit()
-        flash("Transaction updated.")
-    return redirect(url_for('budget_transactions'))
-
-@app.route('/budget/txn/<int:txn_id>/delete', methods=['POST'])
-def budget_txn_delete(txn_id):
-    if not _is_admin():
-        return redirect(url_for('login'))
-    row = db.session.get(PlaidTransaction, txn_id)
-    if row:
-        row.hidden = True
-        db.session.commit()
-        flash("Transaction removed.")
-    return redirect(url_for('budget_transactions'))
 
 @app.route('/budget/cron-refresh')
 def budget_cron_refresh():
