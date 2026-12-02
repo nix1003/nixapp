@@ -907,11 +907,20 @@ def _compute_budget(item):
             spend_by_cat[cat] = spend_by_cat.get(cat, 0) + t.amount
         elif t.amount and t.amount < 0:
             month_income += -t.amount
-    limits_map = {l.category: l.monthly_limit for l in BudgetLimit.query.all()}
+    # Match limits to spending categories case-insensitively, so a limit typed as
+    # "ai" still lines up with spending tagged "AI" instead of making a second row.
+    limit_rows = BudgetLimit.query.all()
+    limits_ci = {(l.category or "").strip().lower(): l.monthly_limit for l in limit_rows}
+    spend_ci = {c.strip().lower() for c in spend_by_cat.keys()}
+    cat_rows = dict(spend_by_cat)  # category name -> spent this month
+    for l in limit_rows:
+        k = (l.category or "").strip().lower()
+        if k and k not in spend_ci:
+            cat_rows.setdefault(l.category, 0.0)
     categories = []
-    for cat in set(list(spend_by_cat.keys()) + list(limits_map.keys())):
-        spent = round(spend_by_cat.get(cat, 0), 2)
-        lim = limits_map.get(cat)
+    for cat, spent in cat_rows.items():
+        spent = round(spent, 2)
+        lim = limits_ci.get(cat.strip().lower())
         row = {"category": cat, "spent": spent, "amount": spent, "limit": lim}
         if lim and lim > 0:
             row["pct"] = min(100, round(spent / lim * 100))
@@ -1209,7 +1218,8 @@ def budget_limit_set():
     except ValueError:
         amt = 0.0
     if cat:
-        row = BudgetLimit.query.filter_by(category=cat).first()
+        row = next((r for r in BudgetLimit.query.all()
+                    if (r.category or "").strip().lower() == cat.lower()), None)
         if amt and amt > 0:
             if not row:
                 row = BudgetLimit(category=cat); db.session.add(row)
