@@ -898,21 +898,50 @@ def _compute_budget(item):
     monthly_income = round(sum(i["monthly"] for i in income), 2)
     ym = datetime.now(EASTERN).strftime("%Y-%m")
     overrides = {o.merchant_key: o.category for o in MerchantCategory.query.all()}
+
+    # Monthly commitment per category from recurring bills (detected + manual).
+    # Record each bill's merchant key so its card charges aren't also counted as
+    # variable spending below (that would double-count, e.g. Spotify's monthly bill
+    # AND its December charge).
+    bills_by_cat, bill_keys = {}, set()
+    for b in bills:
+        if b.get("source") == "detected" and b.get("key"):
+            bkey = b["key"]
+            bcat = overrides.get(bkey, b.get("category") or "Other")
+        else:
+            bkey = _merchant_key(b.get("name"))
+            bcat = b.get("category") or "Other"
+        if bkey:
+            bill_keys.add(bkey)
+        bills_by_cat[bcat] = round(bills_by_cat.get(bcat, 0) + (b.get("monthly") or 0), 2)
+
+    # Variable spending this month = charges NOT already covered by a recurring bill.
     month_txns = [t for t in PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all() if not getattr(t, "hidden", False)]
-    spend_by_cat, month_spend, month_income = {}, 0.0, 0.0
+    var_by_cat, month_spend, month_income = {}, 0.0, 0.0
     for t in month_txns:
         if t.amount and t.amount > 0:
-            cat = overrides.get(_merchant_key(t.merchant_name or t.name), t.category or "Other")
             month_spend += t.amount
-            spend_by_cat[cat] = spend_by_cat.get(cat, 0) + t.amount
+            key = _merchant_key(t.merchant_name or t.name)
+            if key in bill_keys:
+                continue  # already represented by its recurring bill
+            cat = overrides.get(key, t.category or "Other")
+            var_by_cat[cat] = round(var_by_cat.get(cat, 0) + t.amount, 2)
         elif t.amount and t.amount < 0:
             month_income += -t.amount
-    # Match limits to spending categories case-insensitively, so a limit typed as
-    # "ai" still lines up with spending tagged "AI" instead of making a second row.
+
+    # Combine: each category = recurring bills in it + variable spend in it.
+    combined = {}
+    for cat, amt in bills_by_cat.items():
+        combined[cat] = round(combined.get(cat, 0) + amt, 2)
+    for cat, amt in var_by_cat.items():
+        combined[cat] = round(combined.get(cat, 0) + amt, 2)
+
+    # Match limits to categories case-insensitively, so a limit typed as "ai" lines
+    # up with an "AI" category instead of making a second row.
     limit_rows = BudgetLimit.query.all()
     limits_ci = {(l.category or "").strip().lower(): l.monthly_limit for l in limit_rows}
-    spend_ci = {c.strip().lower() for c in spend_by_cat.keys()}
-    cat_rows = dict(spend_by_cat)  # category name -> spent this month
+    spend_ci = {c.strip().lower() for c in combined.keys()}
+    cat_rows = dict(combined)
     for l in limit_rows:
         k = (l.category or "").strip().lower()
         if k and k not in spend_ci:
