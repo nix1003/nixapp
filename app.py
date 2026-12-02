@@ -13,6 +13,8 @@ import email.utils
 import re
 import urllib.request
 import urllib.error
+import base64
+from urllib.parse import urlsplit, urlunsplit
 from datetime import datetime, timezone
 from sqlalchemy import text, func, select, insert, inspect
 
@@ -647,141 +649,191 @@ def inbox_sent():
     sent = SentEmail.query.order_by(SentEmail.sent_at.desc()).limit(200).all()
     return render_template('inbox_sent.html', sent=sent)
 
-# ---------------- Budget planner (Plaid) ---------------- #
-# Needs PLAID_CLIENT_ID and PLAID_SECRET on Render. PLAID_ENV is "sandbox" (default) or "production".
-PLAID_CLIENT_ID = os.environ.get("PLAID_CLIENT_ID", "").strip()
-PLAID_SECRET = os.environ.get("PLAID_SECRET", "").strip()
-PLAID_ENV = os.environ.get("PLAID_ENV", "sandbox").strip().lower()
-PLAID_HOST = {"sandbox": "https://sandbox.plaid.com",
-              "production": "https://production.plaid.com"}.get(PLAID_ENV, "https://sandbox.plaid.com")
+# ---------------- Budget planner (SimpleFIN) ---------------- #
+# Connect a bank through SimpleFIN Bridge (bridge.simplefin.org). The user pastes a
+# one-time "setup token"; we exchange it for a long-lived access URL stored in the DB
+# (in the PlaidItem.access_token column). No app-level API keys are needed.
+# Transactions are stored with a normalized sign: positive = money out (spending),
+# negative = money in (income).
 
-def _plaid_configured():
-    return bool(PLAID_CLIENT_ID and PLAID_SECRET)
-
-def _plaid(path, payload):
-    body = dict(payload)
-    body["client_id"] = PLAID_CLIENT_ID
-    body["secret"] = PLAID_SECRET
-    req = urllib.request.Request(
-        PLAID_HOST + path,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "nixapp"},
-        method="POST",
-    )
+def _sf_claim(setup_token):
+    """Exchange a one-time SimpleFIN setup token for a permanent access URL."""
+    token = (setup_token or "").strip()
+    try:
+        claim_url = base64.b64decode(token).decode("utf-8").strip()
+    except Exception:
+        raise RuntimeError("That doesn't look like a valid setup token.")
+    if not claim_url.startswith("https://"):
+        raise RuntimeError("That doesn't look like a valid setup token.")
+    req = urllib.request.Request(claim_url, data=b"", method="POST",
+                                 headers={"Content-Length": "0", "User-Agent": "nixapp"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
+            access_url = resp.read().decode("utf-8").strip()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"SimpleFIN rejected the token ({e.code}) — it may already be used.")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Couldn't reach SimpleFIN: {e.reason}")
+    if not access_url.startswith("https://"):
+        raise RuntimeError("SimpleFIN didn't return a valid access URL.")
+    return access_url
+
+def _sf_get(access_url, path):
+    parts = urlsplit(access_url)
+    netloc, userinfo = parts.netloc, ""
+    if "@" in netloc:
+        userinfo, netloc = netloc.rsplit("@", 1)
+    p, _, q = path.partition("?")
+    url = urlunsplit((parts.scheme, netloc, parts.path.rstrip("/") + p, q, ""))
+    req = urllib.request.Request(url, headers={"User-Agent": "nixapp"})
+    if userinfo:
+        req.add_header("Authorization", "Basic " + base64.b64encode(userinfo.encode()).decode())
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")
-        msg = detail
-        try:
-            j = json.loads(detail)
-            msg = j.get("error_message") or j.get("error_code") or detail
-        except ValueError:
-            pass
-        raise RuntimeError(f"Plaid: {msg}")
+        raise RuntimeError(f"SimpleFIN error {e.code}")
     except urllib.error.URLError as e:
-        raise RuntimeError(f"Couldn't reach Plaid: {e.reason}")
+        raise RuntimeError(f"Couldn't reach SimpleFIN: {e.reason}")
 
-def _upsert_txn(t):
-    tid = t.get("transaction_id")
+_CATEGORY_RULES = [
+    ("Gas", ("shell", "exxon", "chevron", "bp ", "marathon", "speedway", "circle k", "gas ", "fuel", "sunoco", "valero", "casey", "phillips 66", "76 ", "gas station")),
+    ("Groceries", ("kroger", "walmart", "aldi", "meijer", "costco", "trader joe", "whole foods", "grocery", "safeway", "publix", "food lion", "heb")),
+    ("Dining", ("mcdonald", "chipotle", "starbucks", "taco", "pizza", "restaurant", "grill", "burger", "wendy", "subway", "doordash", "grubhub", "uber eats", "chick-fil", "dunkin", "cafe")),
+    ("Subscriptions", ("netflix", "spotify", "hulu", "disney", "youtube", "prime video", "apple.com", "patreon", "adobe", "xbox", "playstation")),
+    ("Shopping", ("amazon", "target", "ebay", "best buy", "etsy", ".com", "store")),
+    ("Transport", ("uber", "lyft", "parking", "toll", "transit")),
+    ("Bills & Utilities", ("verizon", "at&t", "t-mobile", "comcast", "xfinity", "spectrum", "electric", "water", "insurance", "internet", "utility", "rent", "mortgage")),
+    ("Health", ("pharmacy", "cvs", "walgreens", "doctor", "medical", "dental", "clinic")),
+    ("Income", ("payroll", "direct dep", "deposit", "salary")),
+]
+def _categorize(text_in):
+    t = (text_in or "").lower()
+    for label, keys in _CATEGORY_RULES:
+        if any(k in t for k in keys):
+            return label
+    return "Other"
+
+def _merchant_key(name):
+    t = re.sub(r"[^a-z ]", " ", (name or "").lower())
+    t = re.sub(r"\b(purchase|pos|debit|card|payment|recurring|autopay|online|www|com|inc|llc|the)\b", " ", t)
+    words = [w for w in t.split() if len(w) > 2][:3]
+    return " ".join(words) or (name or "").lower().strip()
+
+def _upsert_sf_txn(account, t):
+    tid = t.get("id")
     if not tid:
         return
-    row = PlaidTransaction.query.filter_by(transaction_id=tid).first()
+    row = PlaidTransaction.query.filter_by(transaction_id=str(tid)).first()
     if not row:
-        row = PlaidTransaction(transaction_id=tid)
-        db.session.add(row)
-    row.account_id = t.get("account_id")
-    row.name = (t.get("name") or "")[:500]
-    row.merchant_name = (t.get("merchant_name") or "")[:255]
-    row.amount = float(t.get("amount") or 0)
-    row.date = t.get("date") or ""
-    pf = t.get("personal_finance_category") or {}
-    legacy = (t.get("category") or [None])
-    row.category = (pf.get("primary") or legacy[0] or "OTHER")[:255]
+        row = PlaidTransaction(transaction_id=str(tid)); db.session.add(row)
+    desc = t.get("description") or t.get("payee") or ""
+    row.account_id = account.get("id")
+    row.name = desc[:500]
+    row.merchant_name = (t.get("payee") or desc)[:255]
+    try:
+        row.amount = -float(t.get("amount") or 0)   # SimpleFIN: negative = out; flip so positive = spending
+    except (TypeError, ValueError):
+        row.amount = 0.0
+    posted = t.get("posted") or t.get("transacted_at") or 0
+    try:
+        row.date = datetime.fromtimestamp(int(posted), tz=timezone.utc).strftime("%Y-%m-%d") if posted else ""
+    except Exception:
+        row.date = ""
+    row.category = _categorize(desc)
     row.pending = bool(t.get("pending"))
 
-def _sync_transactions(item):
-    cursor = item.cursor or ""
-    changed = 0
-    has_more = True
-    guard = 0
-    while has_more and guard < 50:
-        guard += 1
-        resp = _plaid("/transactions/sync", {
-            "access_token": item.access_token,
-            "cursor": cursor,
-            "count": 500,
-        })
-        for t in resp.get("added", []) + resp.get("modified", []):
-            _upsert_txn(t); changed += 1
-        for t in resp.get("removed", []):
-            PlaidTransaction.query.filter_by(transaction_id=t.get("transaction_id")).delete()
-        cursor = resp.get("next_cursor", cursor)
-        has_more = resp.get("has_more", False)
-    item.cursor = cursor
+def _sf_sync(item, days=120):
+    start = int(datetime.now(timezone.utc).timestamp()) - days * 86400
+    data = _sf_get(item.access_token, "/accounts?start-date=" + str(start))
+    accounts = data.get("accounts", [])
+    n = 0
+    for a in accounts:
+        for t in a.get("transactions", []):
+            _upsert_sf_txn(a, t); n += 1
+    names = ", ".join(sorted({(a.get("org") or {}).get("name") for a in accounts if (a.get("org") or {}).get("name")}))
+    if names:
+        item.institution_name = names[:255]
+    item.cursor = json.dumps([{
+        "name": a.get("name") or "Account",
+        "balance": a.get("balance"),
+        "available": a.get("available-balance"),
+    } for a in accounts])[:5000]
     db.session.commit()
-    return changed
+    return n
 
-def _stream_monthly(stream):
-    amt = (stream.get("average_amount") or {}).get("amount")
-    if amt is None:
-        amt = (stream.get("last_amount") or {}).get("amount") or 0
-    amt = abs(float(amt))
-    freq = (stream.get("frequency") or "MONTHLY").upper()
-    factor = {"WEEKLY": 52/12, "BIWEEKLY": 26/12, "SEMI_MONTHLY": 2,
-              "MONTHLY": 1, "ANNUALLY": 1/12}.get(freq, 1)
-    return round(amt * factor, 2)
+_FREQ = [(6, 8, "Weekly", 52/12), (12, 16, "Biweekly", 26/12), (26, 35, "Monthly", 1.0),
+         (58, 64, "Bimonthly", 0.5), (85, 95, "Quarterly", 1/3)]
+def _freq_from_gap(days):
+    for lo, hi, label, factor in _FREQ:
+        if lo <= days <= hi:
+            return label, factor
+    if days < 6:
+        return "Weekly", 52/12
+    return "Monthly", round(30.0 / max(days, 1), 3)
+
+def _detect_recurring():
+    txns = [t for t in PlaidTransaction.query.all() if t.date]
+    groups = {}
+    for t in txns:
+        groups.setdefault(_merchant_key(t.merchant_name or t.name), []).append(t)
+    bills, income = [], []
+    for key, items in groups.items():
+        if len(items) < 2:
+            continue
+        dts = sorted(datetime.strptime(i.date, "%Y-%m-%d") for i in items)
+        gaps = [(dts[k+1]-dts[k]).days for k in range(len(dts)-1) if (dts[k+1]-dts[k]).days > 0]
+        if not gaps:
+            continue
+        med = sorted(gaps)[len(gaps)//2]
+        if med < 6 or med > 95:
+            continue
+        amts = [i.amount for i in items]
+        avg = sum(amts) / len(amts)
+        if abs(avg) < 1:
+            continue
+        label, factor = _freq_from_gap(med)
+        entry = {
+            "name": (items[-1].merchant_name or items[-1].name or "Unknown")[:40],
+            "monthly": round(abs(avg) * factor, 2),
+            "frequency": label,
+            "last": round(abs(amts[-1]), 2),
+            "category": items[-1].category,
+        }
+        (bills if avg > 0 else income).append(entry)
+    bills.sort(key=lambda b: -b["monthly"])
+    income.sort(key=lambda i: -i["monthly"])
+    return bills, income
 
 def _compute_budget(item):
-    accounts_raw = _plaid("/accounts/get", {"access_token": item.access_token}).get("accounts", [])
-    account_ids = [a.get("account_id") for a in accounts_raw if a.get("account_id")]
-    rec_payload = {"access_token": item.access_token}
-    if account_ids:
-        rec_payload["account_ids"] = account_ids
-    recurring = _plaid("/transactions/recurring/get", rec_payload)
-    outflows = [s for s in recurring.get("outflow_streams", []) if s.get("is_active", True)]
-    inflows = [s for s in recurring.get("inflow_streams", []) if s.get("is_active", True)]
-
-    def label(s):
-        return s.get("merchant_name") or s.get("description") or "Unknown"
-    def freq_label(s):
-        return (s.get("frequency") or "").replace("_", " ").title()
-
-    bills = sorted([{
-        "name": label(s),
-        "last": abs(float((s.get("last_amount") or {}).get("amount") or 0)),
-        "monthly": _stream_monthly(s),
-        "frequency": freq_label(s),
-        "category": ((s.get("personal_finance_category") or {}).get("primary") or "").replace("_", " ").title(),
-    } for s in outflows], key=lambda b: -b["monthly"])
-    income = sorted([{
-        "name": label(s),
-        "monthly": _stream_monthly(s),
-        "frequency": freq_label(s),
-    } for s in inflows], key=lambda i: -i["monthly"])
-
+    bills, income = _detect_recurring()
     monthly_bills = round(sum(b["monthly"] for b in bills), 2)
     monthly_income = round(sum(i["monthly"] for i in income), 2)
-
     ym = datetime.now(EASTERN).strftime("%Y-%m")
     month_txns = PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all()
-    spend_by_cat, month_spend = {}, 0.0
+    spend_by_cat, month_spend, month_income = {}, 0.0, 0.0
     for t in month_txns:
         if t.amount and t.amount > 0:
             month_spend += t.amount
-            spend_by_cat[t.category or "OTHER"] = spend_by_cat.get(t.category or "OTHER", 0) + t.amount
-    categories = sorted(
-        [{"category": k.replace("_", " ").title(), "amount": round(v, 2)} for k, v in spend_by_cat.items()],
-        key=lambda c: -c["amount"])
-
-    accounts = [{
-        "name": a.get("name") or a.get("official_name") or "Account",
-        "mask": a.get("mask"),
-        "available": (a.get("balances") or {}).get("available"),
-        "current": (a.get("balances") or {}).get("current"),
-    } for a in accounts_raw]
-
+            spend_by_cat[t.category or "Other"] = spend_by_cat.get(t.category or "Other", 0) + t.amount
+        elif t.amount and t.amount < 0:
+            month_income += -t.amount
+    categories = sorted(({"category": k, "amount": round(v, 2)} for k, v in spend_by_cat.items()),
+                        key=lambda c: -c["amount"])
+    try:
+        raw_accts = json.loads(item.cursor) if item.cursor else []
+    except Exception:
+        raw_accts = []
+    accounts = []
+    for a in raw_accts:
+        bal = a.get("available")
+        if bal in (None, ""):
+            bal = a.get("balance")
+        try:
+            bal = float(bal)
+        except (TypeError, ValueError):
+            bal = None
+        accounts.append({"name": a.get("name"), "mask": None, "available": bal, "current": bal})
     return {
         "accounts": accounts,
         "bills": bills,
@@ -791,6 +843,7 @@ def _compute_budget(item):
         "leftover": round(monthly_income - monthly_bills, 2),
         "month_label": datetime.now(EASTERN).strftime("%B %Y"),
         "month_spend": round(month_spend, 2),
+        "month_income": round(month_income, 2),
         "categories": categories,
         "txn_count": PlaidTransaction.query.count(),
     }
@@ -801,65 +854,34 @@ def budget():
         return redirect(url_for('login'))
     item = PlaidItem.query.first()
     data, error = None, None
-    if item and _plaid_configured():
+    if item:
+        try:
+            _sf_sync(item)
+        except RuntimeError as e:
+            error = str(e)
         try:
             data = _compute_budget(item)
         except RuntimeError as e:
-            error = str(e)
-    return render_template('budget.html', item=item, configured=_plaid_configured(),
-                           data=data, error=error, plaid_env=PLAID_ENV)
+            error = error or str(e)
+    return render_template('budget.html', item=item, data=data, error=error)
 
-@app.route('/budget/link-token', methods=['POST'])
-def budget_link_token():
+@app.route('/budget/connect', methods=['POST'])
+def budget_connect():
     if not _is_admin():
-        return jsonify({"error": "Unauthorized"}), 403
-    if not _plaid_configured():
-        return jsonify({"error": "Plaid keys are not set on the server."}), 503
+        return redirect(url_for('login'))
     try:
-        resp = _plaid("/link/token/create", {
-            "user": {"client_user_id": "nixapp-admin"},
-            "client_name": "NixApp Budget",
-            "products": ["transactions"],
-            "country_codes": ["US"],
-            "language": "en",
-        })
-        return jsonify({"link_token": resp.get("link_token")})
-    except RuntimeError as e:
-        return jsonify({"error": str(e)}), 502
-
-@app.route('/budget/exchange', methods=['POST'])
-def budget_exchange():
-    if not _is_admin():
-        return jsonify({"error": "Unauthorized"}), 403
-    public_token = (request.get_json(silent=True) or {}).get("public_token") or request.form.get("public_token")
-    if not public_token:
-        return jsonify({"error": "missing public_token"}), 400
-    try:
-        ex = _plaid("/item/public_token/exchange", {"public_token": public_token})
-        access_token, item_id = ex.get("access_token"), ex.get("item_id")
-        inst_name = ""
-        try:
-            itm = _plaid("/item/get", {"access_token": access_token})
-            inst_id = (itm.get("item") or {}).get("institution_id")
-            if inst_id:
-                ins = _plaid("/institutions/get_by_id",
-                             {"institution_id": inst_id, "country_codes": ["US"]})
-                inst_name = (ins.get("institution") or {}).get("name", "")
-        except RuntimeError:
-            pass
+        access_url = _sf_claim(request.form.get("setup_token", ""))
         PlaidItem.query.delete()
         PlaidTransaction.query.delete()
-        db.session.add(PlaidItem(item_id=item_id, access_token=access_token,
-                                 institution_name=inst_name, cursor="",
+        db.session.add(PlaidItem(item_id="simplefin", access_token=access_url,
+                                 institution_name="", cursor="",
                                  created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
         db.session.commit()
-        try:
-            _sync_transactions(PlaidItem.query.first())
-        except RuntimeError:
-            pass  # transactions may still be preparing; the page has a Refresh button
-        return jsonify({"ok": True})
+        n = _sf_sync(PlaidItem.query.first())
+        flash(f"Connected — pulled {n} transactions.")
     except RuntimeError as e:
-        return jsonify({"error": str(e)}), 502
+        flash(f"Couldn't connect: {e}")
+    return redirect(url_for('budget'))
 
 @app.route('/budget/refresh', methods=['POST'])
 def budget_refresh():
@@ -868,8 +890,8 @@ def budget_refresh():
     item = PlaidItem.query.first()
     if item:
         try:
-            n = _sync_transactions(item)
-            flash(f"Updated — {n} new/changed transactions.")
+            n = _sf_sync(item)
+            flash(f"Updated — {n} transactions synced.")
         except RuntimeError as e:
             flash(f"Couldn't refresh: {e}")
     return redirect(url_for('budget'))
@@ -878,16 +900,10 @@ def budget_refresh():
 def budget_disconnect():
     if not _is_admin():
         return redirect(url_for('login'))
-    item = PlaidItem.query.first()
-    if item:
-        try:
-            _plaid("/item/remove", {"access_token": item.access_token})
-        except RuntimeError:
-            pass
-        PlaidItem.query.delete()
-        PlaidTransaction.query.delete()
-        db.session.commit()
-        flash("Bank disconnected.")
+    PlaidItem.query.delete()
+    PlaidTransaction.query.delete()
+    db.session.commit()
+    flash("Bank disconnected.")
     return redirect(url_for('budget'))
 
 # ---------------------------- #
