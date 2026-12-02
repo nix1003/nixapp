@@ -695,6 +695,8 @@ def _sf_get(access_url, path):
         raise RuntimeError(f"SimpleFIN error {e.code}")
     except urllib.error.URLError as e:
         raise RuntimeError(f"Couldn't reach SimpleFIN: {e.reason}")
+    except Exception as e:
+        raise RuntimeError(f"SimpleFIN request failed: {e}")
 
 _CATEGORY_RULES = [
     ("Gas", ("shell", "exxon", "chevron", "bp ", "marathon", "speedway", "circle k", "gas ", "fuel", "sunoco", "valero", "casey", "phillips 66", "76 ", "gas station")),
@@ -853,15 +855,21 @@ def budget():
     if not _is_admin():
         return redirect(url_for('login'))
     item = PlaidItem.query.first()
+    # Drop any old connection that isn't a SimpleFIN access URL (e.g. a leftover Plaid test link).
+    if item and not str(item.access_token or "").startswith("https://"):
+        PlaidItem.query.delete()
+        PlaidTransaction.query.delete()
+        db.session.commit()
+        item = None
     data, error = None, None
     if item:
         try:
             _sf_sync(item)
-        except RuntimeError as e:
+        except Exception as e:
             error = str(e)
         try:
             data = _compute_budget(item)
-        except RuntimeError as e:
+        except Exception as e:
             error = error or str(e)
     return render_template('budget.html', item=item, data=data, error=error)
 
@@ -879,7 +887,7 @@ def budget_connect():
         db.session.commit()
         n = _sf_sync(PlaidItem.query.first())
         flash(f"Connected — pulled {n} transactions.")
-    except RuntimeError as e:
+    except Exception as e:
         flash(f"Couldn't connect: {e}")
     return redirect(url_for('budget'))
 
@@ -892,7 +900,7 @@ def budget_refresh():
         try:
             n = _sf_sync(item)
             flash(f"Updated — {n} transactions synced.")
-        except RuntimeError as e:
+        except Exception as e:
             flash(f"Couldn't refresh: {e}")
     return redirect(url_for('budget'))
 
