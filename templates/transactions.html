@@ -7,15 +7,22 @@
   <title>All transactions | NixApp</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <style>
-    .budget-wrap { background:#fff; border-radius:8px; padding:2rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:860px; margin:2rem auto; box-sizing:border-box; }
+    .budget-wrap { background:#fff; border-radius:8px; padding:2rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:880px; margin:2rem auto; box-sizing:border-box; }
     .budget-wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
     table.b { width:100%; border-collapse:collapse; }
-    table.b th, table.b td { padding:0.5rem 0.4rem; text-align:left; border-bottom:1px solid #eee; font-size:0.9rem; }
+    table.b th, table.b td { padding:0.5rem 0.4rem; text-align:left; border-bottom:1px solid #eee; font-size:0.9rem; vertical-align:top; }
     table.b th { background:#f3f3f3; }
     td.num, th.num { text-align:right; white-space:nowrap; }
     .out { color:#b71c1c; } .in { color:#2e7d32; }
     .muted { color:#777; font-size:0.85rem; }
-    .topbar { margin-bottom:1rem; }
+    .edit-only { display:none; } body.editmode .edit-only { display:revert; }
+    #editToggle { cursor:pointer; padding:0.3rem 0.9rem; font-size:0.85rem; background:#eef3ff; color:#1565c0; border:1px solid #cdddff; border-radius:6px; }
+    body.editmode #editToggle { background:#1565c0; color:#fff; border-color:#1565c0; }
+    .mini { font-size:0.78rem; padding:0.2rem 0.5rem; border-radius:5px; border:none; cursor:pointer; background:#2e7d32; color:#fff; }
+    .catform { display:flex; gap:0.3rem; margin-top:0.25rem; }
+    .catform input { padding:0.25rem; border:1px solid #ccc; border-radius:5px; font-size:0.8rem; width:120px; }
+    .topbar { display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem; }
   </style>
 </head>
 <body>
@@ -29,20 +36,40 @@
       <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
     </header>
 
-    <main class="container" style="max-width:860px;">
+    <main class="container" style="max-width:880px;">
       <div class="budget-wrap">
-        <div class="topbar"><a class="view-button" href="{{ url_for('budget') }}">&larr; Back to {{ page_title }}</a></div>
+        <div class="topbar">
+          <a class="view-button" href="{{ url_for('budget') }}">&larr; Back to {{ page_title }}</a>
+          <button id="editToggle" type="button">&#9998; Edit mode</button>
+        </div>
         <h2>All transactions</h2>
 
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
         {% if txns %}
+        <datalist id="catlist">
+          <option>Gas</option><option>Groceries</option><option>Dining</option><option>Subscriptions</option>
+          <option>Shopping</option><option>Transport</option><option>Bills &amp; Utilities</option>
+          <option>Rent</option><option>Health</option><option>Income</option><option>Other</option>
+        </datalist>
+        <p class="muted edit-only" style="text-align:center;">Setting a category applies to <b>every</b> charge from that merchant, and feeds the Spending vs. limits totals.</p>
         <table class="b">
           <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th></tr></thead>
           <tbody>
             {% for t in txns %}
             <tr>
               <td class="muted">{{ t.date }}</td>
-              <td>{{ t.name or t.merchant_name }}{% if t.pending %} <span class="muted">· pending</span>{% endif %}</td>
-              <td>{{ t.category }}</td>
+              <td>{{ t.name }}{% if t.pending %} <span class="muted">· pending</span>{% endif %}</td>
+              <td>
+                {{ t.category }}
+                <form class="catform edit-only" method="post" action="{{ url_for('budget_txn_category') }}">
+                  <input type="hidden" name="key" value="{{ t.key }}">
+                  <input type="text" name="category" list="catlist" value="{{ t.category }}">
+                  <button class="mini" type="submit">Set</button>
+                </form>
+              </td>
               <td class="num {{ 'out' if t.amount >= 0 else 'in' }}">{% if t.amount >= 0 %}&minus;${{ '%.2f'|format(t.amount) }}{% else %}+${{ '%.2f'|format(-t.amount) }}{% endif %}</td>
             </tr>
             {% endfor %}
@@ -57,6 +84,15 @@
 
     <footer>&copy; 2025 NixApp</footer>
   </div>
+
+  <script>
+    (function(){
+      var KEY='nixapp_budget_edit'; var btn=document.getElementById('editToggle');
+      function apply(on){ document.body.classList.toggle('editmode', on); if(btn) btn.innerHTML = on ? '✓ Done editing' : '✎ Edit mode'; }
+      try { apply(localStorage.getItem(KEY)==='1'); } catch(e){}
+      if(btn) btn.addEventListener('click', function(){ var on=!document.body.classList.contains('editmode'); try{localStorage.setItem(KEY,on?'1':'0');}catch(e){} apply(on); });
+    })();
+  </script>
   <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
   <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
 </body>

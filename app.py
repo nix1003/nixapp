@@ -191,6 +191,12 @@ class ManualAccount(db.Model):
     name = db.Column(db.String(80), nullable=False)
     balance = db.Column(db.Float, default=0.0)
 
+class MerchantCategory(db.Model):
+    # User-set category for a merchant; applies to every charge from that merchant.
+    id = db.Column(db.Integer, primary_key=True)
+    merchant_key = db.Column(db.String(160), unique=True)
+    category = db.Column(db.String(60))
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -819,6 +825,7 @@ def _sf_sync(item, days=120):
         "balance": a.get("balance"),
         "available": a.get("available-balance"),
     } for a in accounts])[:5000]
+    _set_setting("sf_last_sync", str(int(datetime.now(timezone.utc).timestamp())))
     db.session.commit()
     return n
 
@@ -890,12 +897,14 @@ def _compute_budget(item):
     monthly_bills = round(sum(b["monthly"] for b in bills), 2)
     monthly_income = round(sum(i["monthly"] for i in income), 2)
     ym = datetime.now(EASTERN).strftime("%Y-%m")
+    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.all()}
     month_txns = [t for t in PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all() if not getattr(t, "hidden", False)]
     spend_by_cat, month_spend, month_income = {}, 0.0, 0.0
     for t in month_txns:
         if t.amount and t.amount > 0:
+            cat = overrides.get(_merchant_key(t.merchant_name or t.name), t.category or "Other")
             month_spend += t.amount
-            spend_by_cat[t.category or "Other"] = spend_by_cat.get(t.category or "Other", 0) + t.amount
+            spend_by_cat[cat] = spend_by_cat.get(cat, 0) + t.amount
         elif t.amount and t.amount < 0:
             month_income += -t.amount
     limits_map = {l.category: l.monthly_limit for l in BudgetLimit.query.all()}
@@ -956,7 +965,14 @@ def budget():
     data, error = None, None
     if item:
         try:
-            _sf_sync(item)
+            # SimpleFIN only refreshes once a day, so don't hit it on every page
+            # open (that trips their 24-requests/day limit). Auto-sync at most once
+            # every 6 hours; the "Refresh now" button and the scheduled job still
+            # sync on demand.
+            now_ts = int(datetime.now(timezone.utc).timestamp())
+            last = int(_get_setting("sf_last_sync", "0") or "0")
+            if now_ts - last >= 6 * 3600:
+                _sf_sync(item)
         except Exception as e:
             error = str(e)
         try:
@@ -1098,8 +1114,15 @@ def budget_unignore():
 def budget_transactions():
     if not _is_admin():
         return redirect(url_for('login'))
-    rows = [t for t in PlaidTransaction.query.order_by(PlaidTransaction.date.desc()).all()
-            if not getattr(t, "hidden", False)]
+    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.all()}
+    rows = []
+    for t in PlaidTransaction.query.order_by(PlaidTransaction.date.desc()).all():
+        if getattr(t, "hidden", False):
+            continue
+        key = _merchant_key(t.merchant_name or t.name)
+        rows.append({"date": t.date, "name": t.name or t.merchant_name,
+                     "category": overrides.get(key, t.category or "Other"),
+                     "amount": t.amount, "pending": t.pending, "key": key})
     return render_template('transactions.html', txns=rows,
                            page_title=_get_setting("budget_title", "Budget Planner"))
 
@@ -1143,6 +1166,21 @@ def budget_account_delete(acct_id):
         db.session.commit()
         flash("Account removed.")
     return redirect(url_for('budget'))
+
+@app.route('/budget/txn-category', methods=['POST'])
+def budget_txn_category():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    key = (request.form.get("key") or "").strip()[:160]
+    cat = (request.form.get("category") or "").strip()[:60]
+    if key and cat:
+        o = MerchantCategory.query.filter_by(merchant_key=key).first()
+        if not o:
+            o = MerchantCategory(merchant_key=key); db.session.add(o)
+        o.category = cat
+        db.session.commit()
+        flash("Category saved — applies to every charge from this merchant.")
+    return redirect(url_for('budget_transactions'))
 
 @app.route('/budget/cron-refresh')
 def budget_cron_refresh():

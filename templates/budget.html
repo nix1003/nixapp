@@ -273,20 +273,6 @@
               </form>
             </details>
 
-            {% if data.ignored %}
-            <details class="add edit-only"><summary>Hidden items ({{ data.ignored|length }})</summary>
-              <table class="b" style="margin-top:0.5rem;">
-                <tbody>
-                  {% for g in data.ignored %}
-                  <tr><td>{{ g.name or g.key }}</td><td style="text-align:right;">
-                    <form method="post" action="{{ url_for('budget_unignore') }}"><input type="hidden" name="key" value="{{ g.key }}"><button class="mini save" type="submit">Restore</button></form>
-                  </td></tr>
-                  {% endfor %}
-                </tbody>
-              </table>
-            </details>
-            {% endif %}
-
             <h3 class="section-title">Spending vs. limits &middot; {{ data.month_label }}</h3>
             {% if data.categories %}
             <table class="b">
@@ -319,6 +305,20 @@
               </form>
               <p class="muted" style="margin:0.3rem 0 0;">Tip: set the amount to 0 to remove a limit.</p>
             </details>
+
+            {% if data.ignored %}
+            <details class="add edit-only"><summary>Hidden items ({{ data.ignored|length }})</summary>
+              <table class="b" style="margin-top:0.5rem;">
+                <tbody>
+                  {% for g in data.ignored %}
+                  <tr><td>{{ g.name or g.key }}</td><td style="text-align:right;">
+                    <form method="post" action="{{ url_for('budget_unignore') }}"><input type="hidden" name="key" value="{{ g.key }}"><button class="mini save" type="submit">Restore</button></form>
+                  </td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </details>
+            {% endif %}
 
             <p class="muted" style="text-align:center;margin-top:1rem;">Tracking {{ data.txn_count }} transactions. Updates automatically each time you open this page.</p>
           {% endif %}
