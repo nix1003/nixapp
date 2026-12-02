@@ -137,6 +137,25 @@ class SentEmail(db.Model):
     sent_at = db.Column(db.DateTime, nullable=False, index=True)
     provider_id = db.Column(db.String(200))
 
+class PlaidItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    item_id = db.Column(db.String(255), unique=True)
+    access_token = db.Column(db.Text, nullable=False)
+    institution_name = db.Column(db.String(255))
+    cursor = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, nullable=False)
+
+class PlaidTransaction(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    transaction_id = db.Column(db.String(255), unique=True, index=True)
+    account_id = db.Column(db.String(255))
+    name = db.Column(db.String(500))
+    merchant_name = db.Column(db.String(255))
+    amount = db.Column(db.Float)                 # Plaid sign: positive = money out (spending), negative = money in (income)
+    date = db.Column(db.String(10), index=True)  # 'YYYY-MM-DD'
+    category = db.Column(db.String(255))
+    pending = db.Column(db.Boolean, default=False)
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -627,6 +646,249 @@ def inbox_sent():
         return redirect(url_for('login'))
     sent = SentEmail.query.order_by(SentEmail.sent_at.desc()).limit(200).all()
     return render_template('inbox_sent.html', sent=sent)
+
+# ---------------- Budget planner (Plaid) ---------------- #
+# Needs PLAID_CLIENT_ID and PLAID_SECRET on Render. PLAID_ENV is "sandbox" (default) or "production".
+PLAID_CLIENT_ID = os.environ.get("PLAID_CLIENT_ID", "").strip()
+PLAID_SECRET = os.environ.get("PLAID_SECRET", "").strip()
+PLAID_ENV = os.environ.get("PLAID_ENV", "sandbox").strip().lower()
+PLAID_HOST = {"sandbox": "https://sandbox.plaid.com",
+              "production": "https://production.plaid.com"}.get(PLAID_ENV, "https://sandbox.plaid.com")
+
+def _plaid_configured():
+    return bool(PLAID_CLIENT_ID and PLAID_SECRET)
+
+def _plaid(path, payload):
+    body = dict(payload)
+    body["client_id"] = PLAID_CLIENT_ID
+    body["secret"] = PLAID_SECRET
+    req = urllib.request.Request(
+        PLAID_HOST + path,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "nixapp"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        msg = detail
+        try:
+            j = json.loads(detail)
+            msg = j.get("error_message") or j.get("error_code") or detail
+        except ValueError:
+            pass
+        raise RuntimeError(f"Plaid: {msg}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Couldn't reach Plaid: {e.reason}")
+
+def _upsert_txn(t):
+    tid = t.get("transaction_id")
+    if not tid:
+        return
+    row = PlaidTransaction.query.filter_by(transaction_id=tid).first()
+    if not row:
+        row = PlaidTransaction(transaction_id=tid)
+        db.session.add(row)
+    row.account_id = t.get("account_id")
+    row.name = (t.get("name") or "")[:500]
+    row.merchant_name = (t.get("merchant_name") or "")[:255]
+    row.amount = float(t.get("amount") or 0)
+    row.date = t.get("date") or ""
+    pf = t.get("personal_finance_category") or {}
+    legacy = (t.get("category") or [None])
+    row.category = (pf.get("primary") or legacy[0] or "OTHER")[:255]
+    row.pending = bool(t.get("pending"))
+
+def _sync_transactions(item):
+    cursor = item.cursor or ""
+    changed = 0
+    has_more = True
+    guard = 0
+    while has_more and guard < 50:
+        guard += 1
+        resp = _plaid("/transactions/sync", {
+            "access_token": item.access_token,
+            "cursor": cursor,
+            "count": 500,
+        })
+        for t in resp.get("added", []) + resp.get("modified", []):
+            _upsert_txn(t); changed += 1
+        for t in resp.get("removed", []):
+            PlaidTransaction.query.filter_by(transaction_id=t.get("transaction_id")).delete()
+        cursor = resp.get("next_cursor", cursor)
+        has_more = resp.get("has_more", False)
+    item.cursor = cursor
+    db.session.commit()
+    return changed
+
+def _stream_monthly(stream):
+    amt = (stream.get("average_amount") or {}).get("amount")
+    if amt is None:
+        amt = (stream.get("last_amount") or {}).get("amount") or 0
+    amt = abs(float(amt))
+    freq = (stream.get("frequency") or "MONTHLY").upper()
+    factor = {"WEEKLY": 52/12, "BIWEEKLY": 26/12, "SEMI_MONTHLY": 2,
+              "MONTHLY": 1, "ANNUALLY": 1/12}.get(freq, 1)
+    return round(amt * factor, 2)
+
+def _compute_budget(item):
+    accounts_raw = _plaid("/accounts/get", {"access_token": item.access_token}).get("accounts", [])
+    account_ids = [a.get("account_id") for a in accounts_raw if a.get("account_id")]
+    rec_payload = {"access_token": item.access_token}
+    if account_ids:
+        rec_payload["account_ids"] = account_ids
+    recurring = _plaid("/transactions/recurring/get", rec_payload)
+    outflows = [s for s in recurring.get("outflow_streams", []) if s.get("is_active", True)]
+    inflows = [s for s in recurring.get("inflow_streams", []) if s.get("is_active", True)]
+
+    def label(s):
+        return s.get("merchant_name") or s.get("description") or "Unknown"
+    def freq_label(s):
+        return (s.get("frequency") or "").replace("_", " ").title()
+
+    bills = sorted([{
+        "name": label(s),
+        "last": abs(float((s.get("last_amount") or {}).get("amount") or 0)),
+        "monthly": _stream_monthly(s),
+        "frequency": freq_label(s),
+        "category": ((s.get("personal_finance_category") or {}).get("primary") or "").replace("_", " ").title(),
+    } for s in outflows], key=lambda b: -b["monthly"])
+    income = sorted([{
+        "name": label(s),
+        "monthly": _stream_monthly(s),
+        "frequency": freq_label(s),
+    } for s in inflows], key=lambda i: -i["monthly"])
+
+    monthly_bills = round(sum(b["monthly"] for b in bills), 2)
+    monthly_income = round(sum(i["monthly"] for i in income), 2)
+
+    ym = datetime.now(EASTERN).strftime("%Y-%m")
+    month_txns = PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all()
+    spend_by_cat, month_spend = {}, 0.0
+    for t in month_txns:
+        if t.amount and t.amount > 0:
+            month_spend += t.amount
+            spend_by_cat[t.category or "OTHER"] = spend_by_cat.get(t.category or "OTHER", 0) + t.amount
+    categories = sorted(
+        [{"category": k.replace("_", " ").title(), "amount": round(v, 2)} for k, v in spend_by_cat.items()],
+        key=lambda c: -c["amount"])
+
+    accounts = [{
+        "name": a.get("name") or a.get("official_name") or "Account",
+        "mask": a.get("mask"),
+        "available": (a.get("balances") or {}).get("available"),
+        "current": (a.get("balances") or {}).get("current"),
+    } for a in accounts_raw]
+
+    return {
+        "accounts": accounts,
+        "bills": bills,
+        "income": income,
+        "monthly_bills": monthly_bills,
+        "monthly_income": monthly_income,
+        "leftover": round(monthly_income - monthly_bills, 2),
+        "month_label": datetime.now(EASTERN).strftime("%B %Y"),
+        "month_spend": round(month_spend, 2),
+        "categories": categories,
+        "txn_count": PlaidTransaction.query.count(),
+    }
+
+@app.route('/budget')
+def budget():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    item = PlaidItem.query.first()
+    data, error = None, None
+    if item and _plaid_configured():
+        try:
+            data = _compute_budget(item)
+        except RuntimeError as e:
+            error = str(e)
+    return render_template('budget.html', item=item, configured=_plaid_configured(),
+                           data=data, error=error, plaid_env=PLAID_ENV)
+
+@app.route('/budget/link-token', methods=['POST'])
+def budget_link_token():
+    if not _is_admin():
+        return jsonify({"error": "Unauthorized"}), 403
+    if not _plaid_configured():
+        return jsonify({"error": "Plaid keys are not set on the server."}), 503
+    try:
+        resp = _plaid("/link/token/create", {
+            "user": {"client_user_id": "nixapp-admin"},
+            "client_name": "NixApp Budget",
+            "products": ["transactions"],
+            "country_codes": ["US"],
+            "language": "en",
+        })
+        return jsonify({"link_token": resp.get("link_token")})
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
+
+@app.route('/budget/exchange', methods=['POST'])
+def budget_exchange():
+    if not _is_admin():
+        return jsonify({"error": "Unauthorized"}), 403
+    public_token = (request.get_json(silent=True) or {}).get("public_token") or request.form.get("public_token")
+    if not public_token:
+        return jsonify({"error": "missing public_token"}), 400
+    try:
+        ex = _plaid("/item/public_token/exchange", {"public_token": public_token})
+        access_token, item_id = ex.get("access_token"), ex.get("item_id")
+        inst_name = ""
+        try:
+            itm = _plaid("/item/get", {"access_token": access_token})
+            inst_id = (itm.get("item") or {}).get("institution_id")
+            if inst_id:
+                ins = _plaid("/institutions/get_by_id",
+                             {"institution_id": inst_id, "country_codes": ["US"]})
+                inst_name = (ins.get("institution") or {}).get("name", "")
+        except RuntimeError:
+            pass
+        PlaidItem.query.delete()
+        PlaidTransaction.query.delete()
+        db.session.add(PlaidItem(item_id=item_id, access_token=access_token,
+                                 institution_name=inst_name, cursor="",
+                                 created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        db.session.commit()
+        try:
+            _sync_transactions(PlaidItem.query.first())
+        except RuntimeError:
+            pass  # transactions may still be preparing; the page has a Refresh button
+        return jsonify({"ok": True})
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
+
+@app.route('/budget/refresh', methods=['POST'])
+def budget_refresh():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    item = PlaidItem.query.first()
+    if item:
+        try:
+            n = _sync_transactions(item)
+            flash(f"Updated — {n} new/changed transactions.")
+        except RuntimeError as e:
+            flash(f"Couldn't refresh: {e}")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/disconnect', methods=['POST'])
+def budget_disconnect():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    item = PlaidItem.query.first()
+    if item:
+        try:
+            _plaid("/item/remove", {"access_token": item.access_token})
+        except RuntimeError:
+            pass
+        PlaidItem.query.delete()
+        PlaidTransaction.query.delete()
+        db.session.commit()
+        flash("Bank disconnected.")
+    return redirect(url_for('budget'))
 
 # ---------------------------- #
 

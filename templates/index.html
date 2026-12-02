@@ -66,6 +66,14 @@
         <p>Email for any address @nixapp.org.</p>
       </a>
       {% endif %}
+
+      {% if session.get('user_type') == 'admin' %}
+      <!-- Admin only -->
+      <a href="{{ url_for('budget') }}" class="project-card">
+        <h2>Budget</h2>
+        <p>Automatic budget planner from your bank.</p>
+      </a>
+      {% endif %}
     </main>
 
     <!-- Footer -->
