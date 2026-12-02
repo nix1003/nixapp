@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="robots" content="noindex">
+  <title>All transactions | NixApp</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .budget-wrap { background:#fff; border-radius:8px; padding:2rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:900px; margin:2rem auto; box-sizing:border-box; }
+    .budget-wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
+    table.b { width:100%; border-collapse:collapse; }
+    table.b th, table.b td { padding:0.5rem 0.4rem; text-align:left; border-bottom:1px solid #eee; vertical-align:top; font-size:0.9rem; }
+    table.b th { background:#f3f3f3; }
+    td.num, th.num { text-align:right; white-space:nowrap; }
+    .out { color:#b71c1c; } .in { color:#2e7d32; }
+    .muted { color:#777; font-size:0.85rem; }
+    .edit-only { display:none; } body.editmode .edit-only { display:revert; }
+    #editToggle { cursor:pointer; padding:0.3rem 0.9rem; font-size:0.85rem; background:#eef3ff; color:#1565c0; border:1px solid #cdddff; border-radius:6px; }
+    body.editmode #editToggle { background:#1565c0; color:#fff; border-color:#1565c0; }
+    .mini { font-size:0.78rem; padding:0.2rem 0.5rem; border-radius:5px; border:none; cursor:pointer; }
+    .mini.del { background:#fde7e7; color:#b71c1c; } .mini.save { background:#2e7d32; color:#fff; }
+    details.edit summary { cursor:pointer; color:#1565c0; font-size:0.8rem; list-style:none; } details.edit summary::-webkit-details-marker { display:none; }
+    .editform { display:flex; gap:0.3rem; flex-wrap:wrap; margin-top:0.4rem; }
+    .editform input, .editform select { padding:0.3rem; border:1px solid #ccc; border-radius:5px; font-size:0.82rem; }
+    .topbar { display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem; }
+    .rowforms { display:flex; gap:0.3rem; flex-wrap:wrap; }
+  </style>
+</head>
+<body>
+  <div id="particles-js"></div>
+  <div class="content">
+    <header>
+      <a href="{{ url_for('home') }}" class="home-button" aria-label="Home">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="white" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9.75L12 3l9 6.75V21a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V9.75z"/></svg>
+      </a>
+      <h1>NixApp</h1>
+      <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
+    </header>
+
+    <main class="container" style="max-width:900px;">
+      <div class="budget-wrap">
+        <div class="topbar">
+          <a class="view-button" href="{{ url_for('budget') }}">&larr; Back to {{ page_title }}</a>
+          <button id="editToggle" type="button">&#9998; Edit mode</button>
+        </div>
+        <h2>All transactions</h2>
+
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
+        {% if txns %}
+        <datalist id="catlist">
+          <option>Gas</option><option>Groceries</option><option>Dining</option><option>Subscriptions</option>
+          <option>Shopping</option><option>Transport</option><option>Bills &amp; Utilities</option>
+          <option>Rent</option><option>Health</option><option>Income</option><option>Other</option>
+        </datalist>
+        <table class="b">
+          <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th><th class="edit-only"></th></tr></thead>
+          <tbody>
+            {% for t in txns %}
+            <tr>
+              <td class="muted">{{ t.date }}</td>
+              <td>{{ t.name or t.merchant_name }}{% if t.edited %} <span class="muted">(edited)</span>{% endif %}{% if t.pending %} <span class="muted">· pending</span>{% endif %}</td>
+              <td>{{ t.category }}</td>
+              <td class="num {{ 'out' if t.amount >= 0 else 'in' }}">
+                {% if t.amount >= 0 %}&minus;${{ '%.2f'|format(t.amount) }}{% else %}+${{ '%.2f'|format(-t.amount) }}{% endif %}
+              </td>
+              <td class="edit-only">
+                <div class="rowforms">
+                  <details class="edit"><summary>Edit</summary>
+                    <form class="editform" method="post" action="{{ url_for('budget_txn_edit', txn_id=t.id) }}">
+                      <input type="text" name="name" value="{{ t.name }}" style="width:150px">
+                      <select name="direction">
+                        <option value="out" {{ 'selected' if t.amount >= 0 }}>Spent</option>
+                        <option value="in" {{ 'selected' if t.amount < 0 }}>Received</option>
+                      </select>
+                      <input type="number" step="0.01" name="amount" value="{{ '%.2f'|format(t.amount if t.amount >= 0 else -t.amount) }}" style="width:90px" required>
+                      <input type="text" name="category" list="catlist" value="{{ t.category }}" style="width:110px">
+                      <button class="mini save" type="submit">Save</button>
+                    </form>
+                  </details>
+                  <form method="post" action="{{ url_for('budget_txn_delete', txn_id=t.id) }}" onsubmit="return confirm('Delete this transaction?');">
+                    <button class="mini del" type="submit">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="muted" style="text-align:center;margin-top:1rem;">{{ txns|length }} transactions. Turn on Edit mode to change amounts or remove any.</p>
+        {% else %}
+        <p class="muted" style="text-align:center;">No transactions yet. Connect your bank on the budget page.</p>
+        {% endif %}
+      </div>
+    </main>
+
+    <footer>&copy; 2025 NixApp</footer>
+  </div>
+
+  <script>
+    (function(){
+      var KEY='nixapp_budget_edit'; var btn=document.getElementById('editToggle');
+      function apply(on){ document.body.classList.toggle('editmode', on); if(btn) btn.innerHTML = on ? '✓ Done editing' : '✎ Edit mode'; }
+      try { apply(localStorage.getItem(KEY)==='1'); } catch(e){}
+      if(btn) btn.addEventListener('click', function(){ var on=!document.body.classList.contains('editmode'); try{localStorage.setItem(KEY,on?'1':'0');}catch(e){} apply(on); });
+    })();
+  </script>
+  <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
+</body>
+</html>

@@ -279,6 +279,7 @@
           {% endif %}
 
           <div class="actions">
+            <a class="view-button btn" href="{{ url_for('budget_transactions') }}" style="text-decoration:none;display:inline-block;">View all transactions</a>
             <form method="post" action="{{ url_for('budget_refresh') }}" style="margin:0;"><button class="view-button btn" type="submit">Refresh now</button></form>
             <form method="post" action="{{ url_for('budget_disconnect') }}" onsubmit="return confirm('Disconnect this bank and clear its data?');" style="margin:0;" class="edit-only"><button class="danger btn" type="submit">Disconnect</button></form>
           </div>

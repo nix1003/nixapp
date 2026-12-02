@@ -157,6 +157,8 @@ class PlaidTransaction(db.Model):
     date = db.Column(db.String(10), index=True)  # 'YYYY-MM-DD'
     category = db.Column(db.String(255))
     pending = db.Column(db.Boolean, default=False)
+    edited = db.Column(db.Boolean, default=False, nullable=False)   # user changed the numbers; don't let sync overwrite
+    hidden = db.Column(db.Boolean, default=False, nullable=False)   # user deleted it from the list
 
 class BudgetItem(db.Model):
     # A manually-added bill or income source the user controls.
@@ -222,6 +224,18 @@ def _init_db():
         except Exception as e:
             # another worker may have added the column at the same moment
             print(f"[nixapp] column check: {e}", file=sys.stderr, flush=True)
+
+    with app.app_context():
+        try:
+            with db.engine.begin() as conn:
+                existing = {c["name"] for c in inspect(conn).get_columns("plaid_transaction")}
+                false_default = "false" if conn.dialect.name == "postgresql" else "0"
+                for col in ("edited", "hidden"):
+                    if col not in existing:
+                        conn.execute(text(f"ALTER TABLE plaid_transaction ADD COLUMN {col} BOOLEAN NOT NULL DEFAULT {false_default}"))
+                        print(f"[nixapp] added column plaid_transaction.{col}", file=sys.stderr, flush=True)
+        except Exception as e:
+            print(f"[nixapp] plaid_transaction column check: {e}", file=sys.stderr, flush=True)
 
 _init_db()
 
@@ -763,6 +777,8 @@ def _upsert_sf_txn(account, t):
     if not tid:
         return
     row = PlaidTransaction.query.filter_by(transaction_id=str(tid)).first()
+    if row and (getattr(row, "edited", False) or getattr(row, "hidden", False)):
+        return   # keep the user's manual edit or deletion; don't let a sync overwrite it
     if not row:
         row = PlaidTransaction(transaction_id=str(tid)); db.session.add(row)
     desc = t.get("description") or t.get("payee") or ""
@@ -818,7 +834,7 @@ def _freq_to_monthly(amount, frequency):
 
 def _detect_recurring():
     ignored = {g.merchant_key for g in IgnoredRecurring.query.all()}
-    txns = [t for t in PlaidTransaction.query.all() if t.date]
+    txns = [t for t in PlaidTransaction.query.all() if t.date and not getattr(t, "hidden", False)]
     groups = {}
     for t in txns:
         groups.setdefault(_merchant_key(t.merchant_name or t.name), []).append(t)
@@ -868,7 +884,7 @@ def _compute_budget(item):
     monthly_bills = round(sum(b["monthly"] for b in bills), 2)
     monthly_income = round(sum(i["monthly"] for i in income), 2)
     ym = datetime.now(EASTERN).strftime("%Y-%m")
-    month_txns = PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all()
+    month_txns = [t for t in PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all() if not getattr(t, "hidden", False)]
     spend_by_cat, month_spend, month_income = {}, 0.0, 0.0
     for t in month_txns:
         if t.amount and t.amount > 0:
@@ -1046,6 +1062,47 @@ def budget_unignore():
         db.session.commit()
         flash("Restored.")
     return redirect(url_for('budget'))
+
+@app.route('/budget/transactions')
+def budget_transactions():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    rows = [t for t in PlaidTransaction.query.order_by(PlaidTransaction.date.desc()).all()
+            if not getattr(t, "hidden", False)]
+    return render_template('transactions.html', txns=rows,
+                           page_title=_get_setting("budget_title", "Budget Planner"))
+
+@app.route('/budget/txn/<int:txn_id>/edit', methods=['POST'])
+def budget_txn_edit(txn_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    row = db.session.get(PlaidTransaction, txn_id)
+    if row:
+        direction = request.form.get("direction", "out")
+        try:
+            amt = abs(float(request.form.get("amount") or 0))
+        except ValueError:
+            amt = abs(row.amount or 0)
+        row.amount = amt if direction == "out" else -amt   # stored: positive = money out
+        name = (request.form.get("name") or row.name or "").strip()[:500]
+        row.name = name
+        row.merchant_name = name[:255]
+        row.category = (request.form.get("category") or row.category or "Other").strip()[:255]
+        row.edited = True
+        db.session.commit()
+        flash("Transaction updated.")
+    return redirect(url_for('budget_transactions'))
+
+@app.route('/budget/txn/<int:txn_id>/delete', methods=['POST'])
+def budget_txn_delete(txn_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    row = db.session.get(PlaidTransaction, txn_id)
+    if row:
+        row.hidden = True
+        db.session.commit()
+        flash("Transaction removed.")
+    return redirect(url_for('budget_transactions'))
 
 @app.route('/budget/cron-refresh')
 def budget_cron_refresh():
