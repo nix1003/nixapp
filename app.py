@@ -158,6 +158,31 @@ class PlaidTransaction(db.Model):
     category = db.Column(db.String(255))
     pending = db.Column(db.Boolean, default=False)
 
+class BudgetItem(db.Model):
+    # A manually-added bill or income source the user controls.
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(10), nullable=False)      # 'bill' or 'income'
+    name = db.Column(db.String(120), nullable=False)
+    amount = db.Column(db.Float, nullable=False)         # per-occurrence, positive
+    frequency = db.Column(db.String(20), nullable=False) # Weekly/Biweekly/Monthly/Quarterly/Yearly
+    category = db.Column(db.String(60))
+
+class IgnoredRecurring(db.Model):
+    # Auto-detected recurring items the user chose to hide.
+    id = db.Column(db.Integer, primary_key=True)
+    merchant_key = db.Column(db.String(160), unique=True)
+    name = db.Column(db.String(120))
+
+class BudgetLimit(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    category = db.Column(db.String(60), unique=True)
+    monthly_limit = db.Column(db.Float)
+
+class Setting(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(60), unique=True)
+    value = db.Column(db.Text)
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -650,6 +675,17 @@ def inbox_sent():
     return render_template('inbox_sent.html', sent=sent)
 
 # ---------------- Budget planner (SimpleFIN) ---------------- #
+
+def _get_setting(key, default=""):
+    row = Setting.query.filter_by(key=key).first()
+    return row.value if row and row.value is not None else default
+
+def _set_setting(key, value):
+    row = Setting.query.filter_by(key=key).first()
+    if not row:
+        row = Setting(key=key); db.session.add(row)
+    row.value = value
+
 # Connect a bank through SimpleFIN Bridge (bridge.simplefin.org). The user pastes a
 # one-time "setup token"; we exchange it for a long-lived access URL stored in the DB
 # (in the PlaidItem.access_token column). No app-level API keys are needed.
@@ -774,14 +810,21 @@ def _freq_from_gap(days):
         return "Weekly", 52/12
     return "Monthly", round(30.0 / max(days, 1), 3)
 
+_FREQ_FACTORS = {"Weekly": 52/12, "Biweekly": 26/12, "Monthly": 1.0, "Quarterly": 1/3, "Yearly": 1/12}
+BUDGET_FREQS = ("Weekly", "Biweekly", "Monthly", "Quarterly", "Yearly")
+
+def _freq_to_monthly(amount, frequency):
+    return round(abs(float(amount or 0)) * _FREQ_FACTORS.get(frequency, 1.0), 2)
+
 def _detect_recurring():
+    ignored = {g.merchant_key for g in IgnoredRecurring.query.all()}
     txns = [t for t in PlaidTransaction.query.all() if t.date]
     groups = {}
     for t in txns:
         groups.setdefault(_merchant_key(t.merchant_name or t.name), []).append(t)
     bills, income = [], []
     for key, items in groups.items():
-        if len(items) < 2:
+        if len(items) < 2 or key in ignored:
             continue
         dts = sorted(datetime.strptime(i.date, "%Y-%m-%d") for i in items)
         gaps = [(dts[k+1]-dts[k]).days for k in range(len(dts)-1) if (dts[k+1]-dts[k]).days > 0]
@@ -801,6 +844,8 @@ def _detect_recurring():
             "frequency": label,
             "last": round(abs(amts[-1]), 2),
             "category": items[-1].category,
+            "source": "detected",
+            "key": key,
         }
         (bills if avg > 0 else income).append(entry)
     bills.sort(key=lambda b: -b["monthly"])
@@ -809,6 +854,17 @@ def _detect_recurring():
 
 def _compute_budget(item):
     bills, income = _detect_recurring()
+    # Merge in the user's manually-added bills and income.
+    for mi in BudgetItem.query.all():
+        entry = {
+            "id": mi.id, "name": mi.name,
+            "monthly": _freq_to_monthly(mi.amount, mi.frequency),
+            "frequency": mi.frequency, "last": round(abs(mi.amount or 0), 2),
+            "category": mi.category or "Other", "source": "manual",
+        }
+        (bills if mi.kind == "bill" else income).append(entry)
+    bills.sort(key=lambda b: -b["monthly"])
+    income.sort(key=lambda i: -i["monthly"])
     monthly_bills = round(sum(b["monthly"] for b in bills), 2)
     monthly_income = round(sum(i["monthly"] for i in income), 2)
     ym = datetime.now(EASTERN).strftime("%Y-%m")
@@ -820,8 +876,18 @@ def _compute_budget(item):
             spend_by_cat[t.category or "Other"] = spend_by_cat.get(t.category or "Other", 0) + t.amount
         elif t.amount and t.amount < 0:
             month_income += -t.amount
-    categories = sorted(({"category": k, "amount": round(v, 2)} for k, v in spend_by_cat.items()),
-                        key=lambda c: -c["amount"])
+    limits_map = {l.category: l.monthly_limit for l in BudgetLimit.query.all()}
+    categories = []
+    for cat in set(list(spend_by_cat.keys()) + list(limits_map.keys())):
+        spent = round(spend_by_cat.get(cat, 0), 2)
+        lim = limits_map.get(cat)
+        row = {"category": cat, "spent": spent, "amount": spent, "limit": lim}
+        if lim and lim > 0:
+            row["pct"] = min(100, round(spent / lim * 100))
+            row["over"] = spent > lim
+            row["remaining"] = round(lim - spent, 2)
+        categories.append(row)
+    categories.sort(key=lambda c: (0 if c.get("over") else 1, -c["spent"]))
     try:
         raw_accts = json.loads(item.cursor) if item.cursor else []
     except Exception:
@@ -848,6 +914,7 @@ def _compute_budget(item):
         "month_income": round(month_income, 2),
         "categories": categories,
         "txn_count": PlaidTransaction.query.count(),
+        "ignored": [{"key": g.merchant_key, "name": g.name} for g in IgnoredRecurring.query.all()],
     }
 
 @app.route('/budget')
@@ -871,7 +938,9 @@ def budget():
             data = _compute_budget(item)
         except Exception as e:
             error = error or str(e)
-    return render_template('budget.html', item=item, data=data, error=error)
+    return render_template('budget.html', item=item, data=data, error=error,
+                           page_title=_get_setting("budget_title", "Budget Planner"),
+                           page_note=_get_setting("budget_note", ""))
 
 @app.route('/budget/connect', methods=['POST'])
 def budget_connect():
@@ -902,6 +971,131 @@ def budget_refresh():
             flash(f"Updated — {n} transactions synced.")
         except Exception as e:
             flash(f"Couldn't refresh: {e}")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/item/add', methods=['POST'])
+def budget_item_add():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    kind = request.form.get("kind")
+    name = (request.form.get("name") or "").strip()[:120]
+    freq = request.form.get("frequency") or "Monthly"
+    cat = (request.form.get("category") or "Other").strip()[:60]
+    try:
+        amount = abs(float(request.form.get("amount") or 0))
+    except ValueError:
+        amount = 0.0
+    if kind in ("bill", "income") and name and amount > 0 and freq in BUDGET_FREQS:
+        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat))
+        db.session.commit()
+        flash(f"Added {name}.")
+    else:
+        flash("Please give it a name, an amount over 0, and a frequency.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/item/<int:item_id>/edit', methods=['POST'])
+def budget_item_edit(item_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    bi = db.session.get(BudgetItem, item_id)
+    if bi:
+        name = (request.form.get("name") or bi.name).strip()[:120]
+        freq = request.form.get("frequency") or bi.frequency
+        cat = (request.form.get("category") or bi.category or "Other").strip()[:60]
+        try:
+            amount = abs(float(request.form.get("amount") or bi.amount))
+        except ValueError:
+            amount = bi.amount
+        if name and amount > 0 and freq in BUDGET_FREQS:
+            bi.name, bi.amount, bi.frequency, bi.category = name, amount, freq, cat
+            db.session.commit()
+            flash("Updated.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/item/<int:item_id>/delete', methods=['POST'])
+def budget_item_delete(item_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    bi = db.session.get(BudgetItem, item_id)
+    if bi:
+        db.session.delete(bi)
+        db.session.commit()
+        flash("Removed.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/ignore', methods=['POST'])
+def budget_ignore():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    key = (request.form.get("key") or "").strip()[:160]
+    name = (request.form.get("name") or "").strip()[:120]
+    if key and not IgnoredRecurring.query.filter_by(merchant_key=key).first():
+        db.session.add(IgnoredRecurring(merchant_key=key, name=name))
+        db.session.commit()
+        flash(f"Hid {name or 'that item'}.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/unignore', methods=['POST'])
+def budget_unignore():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    key = (request.form.get("key") or "").strip()[:160]
+    g = IgnoredRecurring.query.filter_by(merchant_key=key).first()
+    if g:
+        db.session.delete(g)
+        db.session.commit()
+        flash("Restored.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/cron-refresh')
+def budget_cron_refresh():
+    # Called on a schedule (GitHub Action) to sync in the background. Auth by a shared secret header.
+    expected = os.environ.get("CRON_SECRET", "")
+    provided = request.headers.get("X-Cron-Key", "")
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
+        return ("", 403)
+    item = PlaidItem.query.first()
+    if item and str(item.access_token or "").startswith("https://"):
+        try:
+            n = _sf_sync(item)
+            return jsonify({"ok": True, "synced": n})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)}), 502
+    return jsonify({"ok": True, "synced": 0, "note": "no bank connected"})
+
+@app.route('/budget/limit/set', methods=['POST'])
+def budget_limit_set():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    cat = (request.form.get("category") or "").strip()[:60]
+    raw = request.form.get("amount")
+    try:
+        amt = float(raw) if raw not in (None, "") else 0.0
+    except ValueError:
+        amt = 0.0
+    if cat:
+        row = BudgetLimit.query.filter_by(category=cat).first()
+        if amt and amt > 0:
+            if not row:
+                row = BudgetLimit(category=cat); db.session.add(row)
+            row.monthly_limit = amt
+            db.session.commit()
+            flash(f"Limit for {cat}: ${amt:.0f}/mo.")
+        elif row:
+            db.session.delete(row); db.session.commit()
+            flash(f"Removed the limit for {cat}.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/settings', methods=['POST'])
+def budget_settings():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    title = (request.form.get("title") or "").strip()[:80] or "Budget Planner"
+    note = (request.form.get("note") or "").strip()[:300]
+    _set_setting("budget_title", title)
+    _set_setting("budget_note", note)
+    db.session.commit()
+    flash("Page updated.")
     return redirect(url_for('budget'))
 
 @app.route('/budget/disconnect', methods=['POST'])

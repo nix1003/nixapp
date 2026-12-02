@@ -1,0 +1,15 @@
+name: Budget auto-refresh
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger a sync
+        run: |
+          curl -fsS -H "X-Cron-Key: ${{ secrets.CRON_SECRET }}" \
+            https://nixapp.org/budget/cron-refresh
