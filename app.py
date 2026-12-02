@@ -185,6 +185,12 @@ class Setting(db.Model):
     key = db.Column(db.String(60), unique=True)
     value = db.Column(db.Text)
 
+class ManualAccount(db.Model):
+    # An account the user adds by hand (not bank-connected) with a ballpark balance.
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(80), nullable=False)
+    balance = db.Column(db.Float, default=0.0)
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -917,7 +923,10 @@ def _compute_budget(item):
             bal = float(bal)
         except (TypeError, ValueError):
             bal = None
-        accounts.append({"name": a.get("name"), "mask": None, "available": bal, "current": bal})
+        accounts.append({"name": a.get("name"), "mask": None, "available": bal, "current": bal, "manual": False})
+    for ma in ManualAccount.query.all():
+        accounts.append({"name": ma.name, "mask": None, "available": ma.balance,
+                         "current": ma.balance, "manual": True, "id": ma.id})
     return {
         "accounts": accounts,
         "bills": bills,
@@ -1093,6 +1102,47 @@ def budget_transactions():
             if not getattr(t, "hidden", False)]
     return render_template('transactions.html', txns=rows,
                            page_title=_get_setting("budget_title", "Budget Planner"))
+
+@app.route('/budget/account/add', methods=['POST'])
+def budget_account_add():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    name = (request.form.get("name") or "").strip()[:80]
+    try:
+        bal = float(request.form.get("balance") or 0)
+    except ValueError:
+        bal = 0.0
+    if name:
+        db.session.add(ManualAccount(name=name, balance=bal))
+        db.session.commit()
+        flash(f"Added {name}.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/account/<int:acct_id>/edit', methods=['POST'])
+def budget_account_edit(acct_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    ma = db.session.get(ManualAccount, acct_id)
+    if ma:
+        ma.name = (request.form.get("name") or ma.name).strip()[:80]
+        try:
+            ma.balance = float(request.form.get("balance") or ma.balance)
+        except ValueError:
+            pass
+        db.session.commit()
+        flash("Account updated.")
+    return redirect(url_for('budget'))
+
+@app.route('/budget/account/<int:acct_id>/delete', methods=['POST'])
+def budget_account_delete(acct_id):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    ma = db.session.get(ManualAccount, acct_id)
+    if ma:
+        db.session.delete(ma)
+        db.session.commit()
+        flash("Account removed.")
+    return redirect(url_for('budget'))
 
 @app.route('/budget/cron-refresh')
 def budget_cron_refresh():
