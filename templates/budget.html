@@ -46,6 +46,8 @@
     body.editmode #editToggle { background:#1565c0; color:#fff; border-color:#1565c0; }
     .bar { background:#eee; border-radius:5px; height:10px; overflow:hidden; margin-bottom:0.2rem; }
     body.editmode .limitctl { display:block; margin-top:0.3rem; white-space:nowrap; }
+    body.editmode .acctctl { display:flex; gap:0.3rem; justify-content:center; }
+    .tile.debt .value { color:#b71c1c; }
     .fill { background:#2e7d32; height:100%; }
     .fill.over { background:#b71c1c; }
     .connect-box { max-width:560px; margin:0 auto; padding:1.5rem 0.5rem; }
@@ -117,7 +119,7 @@
                 <div class="acct">{{ a.name }}{% if a.manual %} <span class="tag">est.</span>{% endif %}
                   <b>{% if a.available is not none %}${{ '%.2f'|format(a.available) }}{% else %}&mdash;{% endif %}</b>balance
                   {% if a.manual %}
-                  <div class="edit-only" style="margin-top:0.4rem; display:flex; gap:0.3rem; justify-content:center;">
+                  <div class="edit-only acctctl" style="margin-top:0.4rem;">
                     <details class="edit"><summary>Edit</summary>
                       <form class="editform" method="post" action="{{ url_for('budget_account_edit', acct_id=a.id) }}">
                         <input type="text" name="name" value="{{ a.name }}" style="width:110px">
@@ -145,6 +147,7 @@
               <div class="tile income"><div class="label">Monthly income</div><div class="value">${{ '%.0f'|format(data.monthly_income) }}</div></div>
               <div class="tile bills"><div class="label">Recurring bills</div><div class="value">${{ '%.0f'|format(data.monthly_bills) }}</div></div>
               <div class="tile left {{ 'neg' if data.leftover < 0 else '' }}"><div class="label">Left over</div><div class="value">${{ '%.0f'|format(data.leftover) }}</div></div>
+              {% if data.has_credit %}<div class="tile debt"><div class="label">Credit card debt</div><div class="value">${{ '%.0f'|format(data.cc_debt) }}</div></div>{% endif %}
             </div>
             <p class="muted" style="text-align:center;">Estimated monthly income minus recurring bills. So far in {{ data.month_label }}: <b>${{ '%.2f'|format(data.month_income) }}</b> in, <b>${{ '%.2f'|format(data.month_spend) }}</b> spent.</p>
 

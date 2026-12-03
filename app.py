@@ -881,6 +881,12 @@ def _detect_recurring():
     income.sort(key=lambda i: -i["monthly"])
     return bills, income
 
+_CC_WORDS = ("credit", "card", "visa", "mastercard", "amex", "american express",
+            "discover", "freedom", "sapphire", "quicksilver", "venture", "platinum")
+def _is_credit_account(name):
+    n = (name or "").lower()
+    return any(w in n for w in _CC_WORDS)
+
 def _compute_budget(item):
     bills, income = _detect_recurring()
     # Merge in the user's manually-added bills and income.
@@ -974,6 +980,10 @@ def _compute_budget(item):
     for ma in ManualAccount.query.all():
         accounts.append({"name": ma.name, "mask": None, "available": ma.balance,
                          "current": ma.balance, "manual": True, "id": ma.id})
+    # Total credit-card debt across accounts whose name looks like a card.
+    credit_accts = [a for a in accounts if _is_credit_account(a["name"])]
+    cc_debt = round(sum(abs(a["available"]) for a in credit_accts if a.get("available") is not None), 2)
+    has_credit = len(credit_accts) > 0
     # Bottom-line monthly summary. "monthly_total" is what's going out each month:
     # for a category with a budget limit we reserve the full limit (so spending
     # $40 of a $50 limit still counts as $50), or the actual amount if that's more;
@@ -985,6 +995,8 @@ def _compute_budget(item):
     summary_left = round(monthly_income - monthly_total, 2)
     return {
         "accounts": accounts,
+        "cc_debt": cc_debt,
+        "has_credit": has_credit,
         "bills": bills,
         "income": income,
         "monthly_bills": monthly_bills,
