@@ -151,7 +151,7 @@
             <h3 class="section-title">Bills</h3>
             {% if data.bills %}
             <table class="b">
-              <thead><tr><th>Bill</th><th>How often</th><th class="num">Each</th><th class="num">Per month</th><th class="edit-only"></th></tr></thead>
+              <thead><tr><th>Bills</th><th>How often</th><th class="num">Each</th><th class="num">Per month</th><th class="edit-only"></th></tr></thead>
               <tbody>
                 {% for b in data.bills %}
                 <tr>
@@ -335,6 +335,14 @@
               </table>
             </details>
             {% endif %}
+
+            <h3 class="section-title">Monthly summary</h3>
+            <div class="tiles">
+              <div class="tile bills"><div class="label">Monthly total out</div><div class="value">${{ '%.0f'|format(data.monthly_total) }}</div></div>
+              <div class="tile income"><div class="label">Brought in</div><div class="value">${{ '%.0f'|format(data.monthly_income) }}</div></div>
+              <div class="tile left {{ 'neg' if data.summary_left < 0 }}"><div class="label">Left</div><div class="value">${{ '%.0f'|format(data.summary_left) }}</div></div>
+            </div>
+            <p class="muted" style="text-align:center;margin-top:-0.5rem;">Total out reserves the full budget limit for any category that has one, even if you&rsquo;ve spent less so far.</p>
 
             <p class="muted" style="text-align:center;margin-top:1rem;">Tracking {{ data.txn_count }} transactions. Updates automatically each time you open this page.</p>
           {% endif %}

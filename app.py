@@ -974,6 +974,15 @@ def _compute_budget(item):
     for ma in ManualAccount.query.all():
         accounts.append({"name": ma.name, "mask": None, "available": ma.balance,
                          "current": ma.balance, "manual": True, "id": ma.id})
+    # Bottom-line monthly summary. "monthly_total" is what's going out each month:
+    # for a category with a budget limit we reserve the full limit (so spending
+    # $40 of a $50 limit still counts as $50), or the actual amount if that's more;
+    # categories with no limit count their actual bills + spending.
+    monthly_total = round(sum(
+        (max(c.get("amount", 0), c["limit"]) if c.get("limit") else c.get("amount", 0))
+        for c in categories
+    ), 2)
+    summary_left = round(monthly_income - monthly_total, 2)
     return {
         "accounts": accounts,
         "bills": bills,
@@ -985,6 +994,8 @@ def _compute_budget(item):
         "month_spend": round(month_spend, 2),
         "month_income": round(month_income, 2),
         "categories": categories,
+        "monthly_total": monthly_total,
+        "summary_left": summary_left,
         "txn_count": PlaidTransaction.query.count(),
         "ignored": [{"key": g.merchant_key, "name": g.name} for g in IgnoredRecurring.query.all()],
     }
