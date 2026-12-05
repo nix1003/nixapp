@@ -62,12 +62,16 @@
       </a>
       {% endif %}
 
-      {% if session.get('user_type') == 'admin' %}
-      <!-- Admin only -->
+      {% if session.get('user_type') in ['admin', 'user', 'member'] %}
+      <!-- Any signed-in account gets their own budget -->
       <a href="{{ url_for('budget') }}" class="project-card">
         <h2>Budget</h2>
-        <p>Automatic budget planner from your bank.</p>
+        <p>Plan your monthly bills, income, and limits.</p>
       </a>
+      {% endif %}
+
+      {% if session.get('user_type') == 'admin' %}
+      <!-- Admin only -->
       <a href="{{ url_for('members') }}" class="project-card">
         <h2>Members</h2>
         <p>Approve sign-ups and manage member accounts.</p>
