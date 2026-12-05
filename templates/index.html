@@ -20,13 +20,13 @@
       </a>
       <h1>NixApp</h1>
 
-      {% if session.get('user_type') in ['admin', 'user'] %}
+      {% if session.get('user_type') in ['admin', 'user', 'member'] %}
         <a href="{{ url_for('logout') }}">
           <button id="loginBtn">Logout</button>
         </a>
       {% else %}
         <a href="{{ url_for('login') }}">
-          <button id="loginBtn">Admin</button>
+          <button id="loginBtn">Log in</button>
         </a>
       {% endif %}
     </header>               
@@ -49,11 +49,6 @@
         <p>Downloads for projects and other files.</p>
       </a>
 
-      <a href="{{ url_for('links') }}" class="project-card">
-        <h2>Links</h2>
-        <p>Collection of useful links.</p>
-      </a>
-
       <a href="{{ url_for('stremioguide') }}" class="project-card">
         <h2>Stremio Setup Guide</h2>
         <p>A tutorial for setting up and maintaining Stremio.</p>
@@ -72,6 +67,10 @@
       <a href="{{ url_for('budget') }}" class="project-card">
         <h2>Budget</h2>
         <p>Automatic budget planner from your bank.</p>
+      </a>
+      <a href="{{ url_for('members') }}" class="project-card">
+        <h2>Members</h2>
+        <p>Approve sign-ups and manage member accounts.</p>
       </a>
       {% endif %}
     </main>

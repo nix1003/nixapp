@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex">
+  <title>Members | NixApp</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .wrap { background:#fff; border-radius:8px; padding:2rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:720px; margin:2rem auto; box-sizing:border-box; }
+    .wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
+    h3.sec { margin:1.6rem 0 0.5rem; color:#333; border-bottom:2px solid #eee; padding-bottom:0.3rem; }
+    table.m { width:100%; border-collapse:collapse; }
+    table.m th, table.m td { padding:0.55rem 0.4rem; text-align:left; border-bottom:1px solid #eee; font-size:0.9rem; vertical-align:middle; }
+    table.m th { background:#f3f3f3; }
+    .email { word-break:break-all; }
+    .st { font-size:0.75rem; border-radius:4px; padding:0.1rem 0.45rem; }
+    .st.approved { background:#e8f5e9; color:#2e7d32; } .st.disabled { background:#fde7e7; color:#b71c1c; }
+    .acts { display:flex; gap:0.3rem; flex-wrap:wrap; justify-content:flex-end; }
+    .mini { font-size:0.78rem; padding:0.25rem 0.6rem; border-radius:5px; border:none; cursor:pointer; }
+    .mini.ok { background:#2e7d32; color:#fff; } .mini.no { background:#fde7e7; color:#b71c1c; } .mini.gray { background:#eee; color:#555; }
+    .muted { color:#777; font-size:0.9rem; }
+    td.r { text-align:right; }
+  </style>
+</head>
+<body>
+  <div id="particles-js"></div>
+  <div class="content">
+    <header>
+      <a href="{{ url_for('home') }}" class="home-button" aria-label="Home">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="white" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9.75L12 3l9 6.75V21a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V9.75z"/></svg>
+      </a>
+      <h1>NixApp</h1>
+      <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
+    </header>
+
+    <main class="container">
+      <div class="wrap">
+        <h2>Members</h2>
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
+        <h3 class="sec">Pending approval{% if pending %} ({{ pending|length }}){% endif %}</h3>
+        {% if pending %}
+        <table class="m">
+          <tbody>
+            {% for m in pending %}
+            <tr>
+              <td class="email">{{ m.email }}</td>
+              <td class="r">
+                <div class="acts">
+                  <form method="post" action="{{ url_for('member_action', member_id=m.id, action='approve') }}"><button class="mini ok" type="submit">Approve</button></form>
+                  <form method="post" action="{{ url_for('member_action', member_id=m.id, action='reject') }}" onsubmit="return confirm('Reject {{ m.email }}?');"><button class="mini no" type="submit">Reject</button></form>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted">No one waiting for approval.</p>
+        {% endif %}
+
+        <h3 class="sec">Accounts</h3>
+        {% if active %}
+        <table class="m">
+          <tbody>
+            {% for m in active %}
+            <tr>
+              <td class="email">{{ m.email }} <span class="st {{ m.status }}">{{ m.status }}</span></td>
+              <td class="r">
+                <div class="acts">
+                  {% if m.status == 'approved' %}
+                    <form method="post" action="{{ url_for('member_action', member_id=m.id, action='disable') }}" onsubmit="return confirm('Disable {{ m.email }}? They won’t be able to log in.');"><button class="mini gray" type="submit">Disable</button></form>
+                  {% else %}
+                    <form method="post" action="{{ url_for('member_action', member_id=m.id, action='enable') }}"><button class="mini ok" type="submit">Re-enable</button></form>
+                  {% endif %}
+                  <form method="post" action="{{ url_for('member_action', member_id=m.id, action='delete') }}" onsubmit="return confirm('Permanently remove {{ m.email }}? This deletes their account.');"><button class="mini no" type="submit">Remove</button></form>
+                </div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted">No approved or disabled accounts yet.</p>
+        {% endif %}
+      </div>
+    </main>
+
+    <footer>&copy; 2025 NixApp</footer>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
+</body>
+</html>

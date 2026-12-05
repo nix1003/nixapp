@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash
 from werkzeug.middleware.proxy_fix import ProxyFix
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from flask_sqlalchemy import SQLAlchemy
 import os
@@ -197,6 +197,15 @@ class MerchantCategory(db.Model):
     merchant_key = db.Column(db.String(160), unique=True)
     category = db.Column(db.String(60))
 
+class Member(db.Model):
+    # Public self-service accounts for the workout + food pages. Separate from the
+    # env-var ADMINS/USERS logins. New sign-ups start "pending" until an admin approves.
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(320), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    status = db.Column(db.String(20), default="pending")  # pending | approved | disabled
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -267,17 +276,6 @@ def api_inventory():
     items = InventoryItem.query.all()
     return jsonify([{ 'id': item.id, 'name': item.name, 'quantity': item.quantity, 'price': item.price, 'url': item.url } for item in items])
 
-@app.route('/links')
-def links():
-    # List of links to display
-    links_list = [
-        {"name": "NixApp Home", "url": "https://nixapp.org"},
-        {"name": "GitHub", "url": "https://github.com/yourusername"},
-        {"name": "Reddit", "url": "https://www.reddit.com/user/yourusername"},
-        {"name": "Contact", "url": "mailto:contact@nixapp.org"}
-    ]
-    return render_template('links.html', links=links_list)
-
 @app.route('/api/update', methods=['POST'])
 def update_item():
     if session.get('user_type') != 'admin':
@@ -345,28 +343,93 @@ def delete_file():
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    if session.get('user_type') in ('admin', 'user'):
+    if session.get('user_type') in ('admin', 'user', 'member'):
         return redirect(url_for('home'))
 
     error = None
     if request.method == 'POST':
-        user = request.form['username']
+        user = request.form['username'].strip()
         password = request.form['password']
 
         if user in ADMINS and check_password_hash(ADMINS[user], password):
             session['user_type'] = 'admin'
             session['username'] = user
+            session['account_key'] = 'u:' + user
             session.permanent = True
             return redirect(url_for('home'))
         elif user in USERS and check_password_hash(USERS[user], password):
             session['user_type'] = 'user'
             session['username'] = user
+            session['account_key'] = 'u:' + user
             session.permanent = True
             return redirect(url_for('home'))
         else:
-            error = "Invalid credentials. Please try again."
+            member = Member.query.filter(func.lower(Member.email) == user.lower()).first()
+            if member and check_password_hash(member.password_hash, password):
+                if member.status == 'approved':
+                    session['user_type'] = 'member'
+                    session['username'] = member.email
+                    session['account_key'] = 'm:%d' % member.id
+                    session.permanent = True
+                    return redirect(url_for('home'))
+                elif member.status == 'pending':
+                    error = "Your account is awaiting approval."
+                else:
+                    error = "This account has been disabled. Contact the site owner."
+            else:
+                error = "Invalid credentials. Please try again."
 
     return render_template('login.html', error=error)
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+@app.route('/signup', methods=['GET', 'POST'])
+def signup():
+    if session.get('user_type') in ('admin', 'user', 'member'):
+        return redirect(url_for('home'))
+    error, done = None, False
+    if request.method == 'POST':
+        email = (request.form.get('email') or '').strip().lower()
+        pw = request.form.get('password') or ''
+        pw2 = request.form.get('confirm') or ''
+        if not _EMAIL_RE.match(email):
+            error = "Please enter a valid email address."
+        elif len(pw) < 8:
+            error = "Password must be at least 8 characters."
+        elif pw != pw2:
+            error = "The passwords don't match."
+        elif email in ADMINS or email in USERS or Member.query.filter(func.lower(Member.email) == email).first():
+            error = "An account with that email already exists."
+        else:
+            db.session.add(Member(email=email, password_hash=generate_password_hash(pw), status="pending"))
+            db.session.commit()
+            done = True
+    return render_template('signup.html', error=error, done=done)
+
+@app.route('/members')
+def members():
+    if not _is_admin():
+        return redirect(url_for('login'))
+    pending = Member.query.filter_by(status='pending').order_by(Member.created_at.desc()).all()
+    active = Member.query.filter(Member.status != 'pending').order_by(Member.email.asc()).all()
+    return render_template('members.html', pending=pending, active=active)
+
+@app.route('/members/<int:member_id>/<action>', methods=['POST'])
+def member_action(member_id, action):
+    if not _is_admin():
+        return redirect(url_for('login'))
+    m = Member.query.get(member_id)
+    if m:
+        if action == 'approve':
+            m.status = 'approved'; db.session.commit(); flash(f"Approved {m.email}.")
+        elif action in ('reject', 'disable'):
+            m.status = 'disabled'; db.session.commit()
+            flash(f"{'Rejected' if action == 'reject' else 'Disabled'} {m.email}.")
+        elif action == 'enable':
+            m.status = 'approved'; db.session.commit(); flash(f"Re-enabled {m.email}.")
+        elif action == 'delete':
+            db.session.delete(m); db.session.commit(); flash(f"Removed {m.email}.")
+    return redirect(url_for('members'))
 
 @app.route('/api/add', methods=['POST'])
 def api_add_item():
@@ -421,6 +484,10 @@ def _is_admin():
 def _is_staff():
     # Full admins and level-2 users can both reach the email pages.
     return session.get('user_type') in ('admin', 'user')
+
+def _is_logged_in():
+    # Any signed-in account, including approved members (workout + food pages).
+    return session.get('user_type') in ('admin', 'user', 'member')
 
 def _clean_addr(value, limit=320):
     _, addr = email.utils.parseaddr(value or "")
