@@ -95,7 +95,7 @@
           </form>
         </details>
 
-        {% if not item %}
+        {% if show_connect %}
           <div class="connect-box">
             <p class="muted">Connect your bank to automatically track income, detect your recurring bills, and see what's left each month. Your bank login never touches this site.</p>
             <ol>
@@ -110,7 +110,7 @@
           </div>
 
         {% else %}
-          <p class="muted" style="text-align:center;">Connected to {{ item.institution_name or 'your bank' }}.</p>
+          {% if item %}<p class="muted" style="text-align:center;">Connected to {{ item.institution_name or 'your bank' }}.</p>{% endif %}
 
           {% if data %}
             {% if data.accounts %}
@@ -347,14 +347,16 @@
             </div>
             <p class="muted" style="text-align:center;margin-top:-0.5rem;">Total out reserves the full budget limit for any category that has one, even if you&rsquo;ve spent less so far.</p>
 
-            <p class="muted" style="text-align:center;margin-top:1rem;">Tracking {{ data.txn_count }} transactions. Updates automatically each time you open this page.</p>
+            {% if item %}<p class="muted" style="text-align:center;margin-top:1rem;">Tracking {{ data.txn_count }} transactions. Updates automatically each time you open this page.</p>{% endif %}
           {% endif %}
 
+          {% if item %}
           <div class="actions">
             <a class="view-button btn" href="{{ url_for('budget_transactions') }}" style="text-decoration:none;display:inline-block;">View all transactions</a>
             <form method="post" action="{{ url_for('budget_refresh') }}" style="margin:0;"><button class="view-button btn" type="submit">Refresh now</button></form>
             <form method="post" action="{{ url_for('budget_disconnect') }}" onsubmit="return confirm('Disconnect this bank and clear its data?');" style="margin:0;" class="edit-only"><button class="danger btn" type="submit">Disconnect</button></form>
           </div>
+          {% endif %}
         {% endif %}
       </div>
     </main>

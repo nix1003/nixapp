@@ -98,10 +98,10 @@
       </a>
       <h1>NixApp</h1>
 
-      {% if is_admin %}
+      {% if logged_in %}
         <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
       {% else %}
-        <a href="{{ url_for('login') }}"><button id="loginBtn">Admin</button></a>
+        <a href="{{ url_for('login') }}"><button id="loginBtn">Log in</button></a>
       {% endif %}
     </header>
 

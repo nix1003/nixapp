@@ -146,6 +146,7 @@ class PlaidItem(db.Model):
     institution_name = db.Column(db.String(255))
     cursor = db.Column(db.Text)
     created_at = db.Column(db.DateTime, nullable=False)
+    owner = db.Column(db.String(64), index=True)
 
 class PlaidTransaction(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -159,6 +160,7 @@ class PlaidTransaction(db.Model):
     pending = db.Column(db.Boolean, default=False)
     edited = db.Column(db.Boolean, default=False, nullable=False)   # user changed the numbers; don't let sync overwrite
     hidden = db.Column(db.Boolean, default=False, nullable=False)   # user deleted it from the list
+    owner = db.Column(db.String(64), index=True)
 
 class BudgetItem(db.Model):
     # A manually-added bill or income source the user controls.
@@ -168,34 +170,40 @@ class BudgetItem(db.Model):
     amount = db.Column(db.Float, nullable=False)         # per-occurrence, positive
     frequency = db.Column(db.String(20), nullable=False) # Weekly/Biweekly/Monthly/Quarterly/Yearly
     category = db.Column(db.String(60))
+    owner = db.Column(db.String(64), index=True)
 
 class IgnoredRecurring(db.Model):
     # Auto-detected recurring items the user chose to hide.
     id = db.Column(db.Integer, primary_key=True)
-    merchant_key = db.Column(db.String(160), unique=True)
+    merchant_key = db.Column(db.String(160), index=True)
     name = db.Column(db.String(120))
+    owner = db.Column(db.String(64), index=True)
 
 class BudgetLimit(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    category = db.Column(db.String(60), unique=True)
+    category = db.Column(db.String(60), index=True)
     monthly_limit = db.Column(db.Float)
+    owner = db.Column(db.String(64), index=True)
 
 class Setting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    key = db.Column(db.String(60), unique=True)
+    key = db.Column(db.String(60), index=True)
     value = db.Column(db.Text)
+    owner = db.Column(db.String(64), index=True)
 
 class ManualAccount(db.Model):
     # An account the user adds by hand (not bank-connected) with a ballpark balance.
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(80), nullable=False)
     balance = db.Column(db.Float, default=0.0)
+    owner = db.Column(db.String(64), index=True)
 
 class MerchantCategory(db.Model):
     # User-set category for a merchant; applies to every charge from that merchant.
     id = db.Column(db.Integer, primary_key=True)
-    merchant_key = db.Column(db.String(160), unique=True)
+    merchant_key = db.Column(db.String(160), index=True)
     category = db.Column(db.String(60))
+    owner = db.Column(db.String(64), index=True)
 
 class Member(db.Model):
     # Public self-service accounts for the workout + food pages. Separate from the
@@ -258,7 +266,45 @@ def _init_db():
         except Exception as e:
             print(f"[nixapp] plaid_transaction column check: {e}", file=sys.stderr, flush=True)
 
+def _migrate_budget_owner():
+    """One-time, in-place upgrade so budget data is per-user. Adds an `owner`
+    column to every budget table, and rebuilds budget_limit/setting (which had a
+    single-column UNIQUE that would stop two people sharing a category/key).
+    Safe to run every boot: it only acts on tables that don't yet have `owner`."""
+    add_only = ("plaid_item", "plaid_transaction", "budget_item",
+                "ignored_recurring", "manual_account", "merchant_category")
+    rebuild = {
+        "budget_limit": (
+            'CREATE TABLE budget_limit (id INTEGER NOT NULL PRIMARY KEY, category VARCHAR(60), monthly_limit FLOAT, owner VARCHAR(64))',
+            'INSERT INTO budget_limit (id, category, monthly_limit) SELECT id, category, monthly_limit FROM budget_limit_old'),
+        "setting": (
+            'CREATE TABLE setting (id INTEGER NOT NULL PRIMARY KEY, "key" VARCHAR(60), value TEXT, owner VARCHAR(64))',
+            'INSERT INTO setting (id, "key", value) SELECT id, "key", value FROM setting_old'),
+    }
+    with app.app_context():
+        with db.engine.begin() as conn:
+            dialect = conn.dialect.name
+            def has_owner(t):
+                try:
+                    return any(c["name"] == "owner" for c in inspect(conn).get_columns(t))
+                except Exception:
+                    return True  # table missing -> nothing to migrate
+            tables = set(inspect(conn).get_table_names())
+            for t in add_only:
+                if t in tables and not has_owner(t):
+                    conn.execute(text(f"ALTER TABLE {t} ADD COLUMN owner VARCHAR(64)"))
+            for t, (create_sql, copy_sql) in rebuild.items():
+                if t in tables and not has_owner(t):
+                    if dialect == "sqlite":
+                        conn.execute(text(f"ALTER TABLE {t} RENAME TO {t}_old"))
+                        conn.execute(text(create_sql))
+                        conn.execute(text(copy_sql))
+                        conn.execute(text(f"DROP TABLE {t}_old"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE {t} ADD COLUMN owner VARCHAR(64)"))
+
 _init_db()
+_migrate_budget_owner()
 
 # Routes
 @app.route('/')
@@ -269,7 +315,7 @@ def home():
 def inventory():
     is_admin = session.get('user_type') == 'admin'
     username = session.get('username') if is_admin else None
-    return render_template('inventory.html', is_admin=is_admin, username=username)
+    return render_template('inventory.html', is_admin=is_admin, username=username, logged_in=_is_logged_in())
 
 @app.route('/api/inventory')
 def api_inventory():
@@ -488,6 +534,34 @@ def _is_staff():
 def _is_logged_in():
     # Any signed-in account, including approved members (workout + food pages).
     return session.get('user_type') in ('admin', 'user', 'member')
+
+def _account_key():
+    # Stable per-account id that owns a person's budget data. Set at login; derived
+    # here as a fallback for sessions created before that field existed.
+    k = session.get('account_key')
+    if k:
+        return k
+    ut = session.get('user_type'); un = (session.get('username') or '')
+    if ut in ('admin', 'user'):
+        return 'u:' + un
+    if ut == 'member' and un:
+        mem = Member.query.filter(func.lower(Member.email) == un.lower()).first()
+        if mem:
+            return 'm:%d' % mem.id
+    return None
+
+def _claim_unowned(key):
+    # First admin to open the budget after the multi-user upgrade claims all the
+    # pre-existing (un-owned) budget rows. Runs once; afterwards there are none.
+    if not key:
+        return
+    claimed = False
+    for Model in (PlaidItem, PlaidTransaction, BudgetItem, IgnoredRecurring,
+                  BudgetLimit, ManualAccount, MerchantCategory, Setting):
+        for r in Model.query.filter(Model.owner.is_(None)).all():
+            r.owner = key; claimed = True
+    if claimed:
+        db.session.commit()
 
 def _clean_addr(value, limit=320):
     _, addr = email.utils.parseaddr(value or "")
@@ -769,14 +843,14 @@ def inbox_sent():
 
 # ---------------- Budget planner (SimpleFIN) ---------------- #
 
-def _get_setting(key, default=""):
-    row = Setting.query.filter_by(key=key).first()
+def _get_setting(key, owner, default=""):
+    row = Setting.query.filter_by(key=key, owner=owner).first()
     return row.value if row and row.value is not None else default
 
-def _set_setting(key, value):
-    row = Setting.query.filter_by(key=key).first()
+def _set_setting(key, owner, value):
+    row = Setting.query.filter_by(key=key, owner=owner).first()
     if not row:
-        row = Setting(key=key); db.session.add(row)
+        row = Setting(key=key, owner=owner); db.session.add(row)
     row.value = value
 
 # Connect a bank through SimpleFIN Bridge (bridge.simplefin.org). The user pastes a
@@ -851,15 +925,15 @@ def _merchant_key(name):
     words = [w for w in t.split() if len(w) > 2][:3]
     return " ".join(words) or (name or "").lower().strip()
 
-def _upsert_sf_txn(account, t):
+def _upsert_sf_txn(account, t, owner):
     tid = t.get("id")
     if not tid:
         return
-    row = PlaidTransaction.query.filter_by(transaction_id=str(tid)).first()
+    row = PlaidTransaction.query.filter_by(transaction_id=str(tid), owner=owner).first()
     if row and (getattr(row, "edited", False) or getattr(row, "hidden", False)):
         return   # keep the user's manual edit or deletion; don't let a sync overwrite it
     if not row:
-        row = PlaidTransaction(transaction_id=str(tid)); db.session.add(row)
+        row = PlaidTransaction(transaction_id=str(tid), owner=owner); db.session.add(row)
     desc = t.get("description") or t.get("payee") or ""
     row.account_id = account.get("id")
     row.name = desc[:500]
@@ -876,14 +950,14 @@ def _upsert_sf_txn(account, t):
     row.category = _categorize(desc)
     row.pending = bool(t.get("pending"))
 
-def _sf_sync(item, days=120):
+def _sf_sync(item, owner, days=120):
     start = int(datetime.now(timezone.utc).timestamp()) - days * 86400
     data = _sf_get(item.access_token, "/accounts?start-date=" + str(start))
     accounts = data.get("accounts", [])
     n = 0
     for a in accounts:
         for t in a.get("transactions", []):
-            _upsert_sf_txn(a, t); n += 1
+            _upsert_sf_txn(a, t, owner); n += 1
     names = ", ".join(sorted({(a.get("org") or {}).get("name") for a in accounts if (a.get("org") or {}).get("name")}))
     if names:
         item.institution_name = names[:255]
@@ -892,7 +966,7 @@ def _sf_sync(item, days=120):
         "balance": a.get("balance"),
         "available": a.get("available-balance"),
     } for a in accounts])[:5000]
-    _set_setting("sf_last_sync", str(int(datetime.now(timezone.utc).timestamp())))
+    _set_setting("sf_last_sync", owner, str(int(datetime.now(timezone.utc).timestamp())))
     db.session.commit()
     return n
 
@@ -912,9 +986,9 @@ BUDGET_FREQS = ("Weekly", "Biweekly", "Monthly", "Quarterly", "Yearly")
 def _freq_to_monthly(amount, frequency):
     return round(abs(float(amount or 0)) * _FREQ_FACTORS.get(frequency, 1.0), 2)
 
-def _detect_recurring():
-    ignored = {g.merchant_key for g in IgnoredRecurring.query.all()}
-    txns = [t for t in PlaidTransaction.query.all() if t.date and not getattr(t, "hidden", False)]
+def _detect_recurring(owner):
+    ignored = {g.merchant_key for g in IgnoredRecurring.query.filter_by(owner=owner).all()}
+    txns = [t for t in PlaidTransaction.query.filter_by(owner=owner).all() if t.date and not getattr(t, "hidden", False)]
     groups = {}
     for t in txns:
         groups.setdefault(_merchant_key(t.merchant_name or t.name), []).append(t)
@@ -954,10 +1028,10 @@ def _is_credit_account(name):
     n = (name or "").lower()
     return any(w in n for w in _CC_WORDS)
 
-def _compute_budget(item):
-    bills, income = _detect_recurring()
+def _compute_budget(item, owner):
+    bills, income = _detect_recurring(owner)
     # Merge in the user's manually-added bills and income.
-    for mi in BudgetItem.query.all():
+    for mi in BudgetItem.query.filter_by(owner=owner).all():
         entry = {
             "id": mi.id, "name": mi.name,
             "monthly": _freq_to_monthly(mi.amount, mi.frequency),
@@ -970,7 +1044,7 @@ def _compute_budget(item):
     monthly_bills = round(sum(b["monthly"] for b in bills), 2)
     monthly_income = round(sum(i["monthly"] for i in income), 2)
     ym = datetime.now(EASTERN).strftime("%Y-%m")
-    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.all()}
+    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.filter_by(owner=owner).all()}
 
     # Monthly commitment per category from recurring bills (detected + manual).
     # Record each bill's merchant key so its card charges aren't also counted as
@@ -989,7 +1063,7 @@ def _compute_budget(item):
         bills_by_cat[bcat] = round(bills_by_cat.get(bcat, 0) + (b.get("monthly") or 0), 2)
 
     # Variable spending this month = charges NOT already covered by a recurring bill.
-    month_txns = [t for t in PlaidTransaction.query.filter(PlaidTransaction.date.like(ym + "%")).all() if not getattr(t, "hidden", False)]
+    month_txns = [t for t in PlaidTransaction.query.filter_by(owner=owner).all() if (t.date or "").startswith(ym) and not getattr(t, "hidden", False)]
     var_by_cat, month_spend, month_income = {}, 0.0, 0.0
     for t in month_txns:
         if t.amount and t.amount > 0:
@@ -1011,7 +1085,7 @@ def _compute_budget(item):
 
     # Match limits to categories case-insensitively, so a limit typed as "ai" lines
     # up with an "AI" category instead of making a second row.
-    limit_rows = BudgetLimit.query.all()
+    limit_rows = BudgetLimit.query.filter_by(owner=owner).all()
     limits_ci = {(l.category or "").strip().lower(): l.monthly_limit for l in limit_rows}
     spend_ci = {c.strip().lower() for c in combined.keys()}
     cat_rows = dict(combined)
@@ -1031,7 +1105,7 @@ def _compute_budget(item):
         categories.append(row)
     categories.sort(key=lambda c: (0 if c.get("over") else 1, -c["spent"]))
     try:
-        raw_accts = json.loads(item.cursor) if item.cursor else []
+        raw_accts = json.loads(item.cursor) if (item and item.cursor) else []
     except Exception:
         raw_accts = []
     accounts = []
@@ -1044,7 +1118,7 @@ def _compute_budget(item):
         except (TypeError, ValueError):
             bal = None
         accounts.append({"name": a.get("name"), "mask": None, "available": bal, "current": bal, "manual": False})
-    for ma in ManualAccount.query.all():
+    for ma in ManualAccount.query.filter_by(owner=owner).all():
         accounts.append({"name": ma.name, "mask": None, "available": ma.balance,
                          "current": ma.balance, "manual": True, "id": ma.id})
     # Total credit-card debt across accounts whose name looks like a card.
@@ -1075,19 +1149,24 @@ def _compute_budget(item):
         "categories": categories,
         "monthly_total": monthly_total,
         "summary_left": summary_left,
-        "txn_count": PlaidTransaction.query.count(),
-        "ignored": [{"key": g.merchant_key, "name": g.name} for g in IgnoredRecurring.query.all()],
+        "txn_count": PlaidTransaction.query.filter_by(owner=owner).count(),
+        "ignored": [{"key": g.merchant_key, "name": g.name} for g in IgnoredRecurring.query.filter_by(owner=owner).all()],
     }
 
 @app.route('/budget')
 def budget():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    item = PlaidItem.query.first()
+    key = _account_key()
+    is_admin = _is_admin()
+    # Only the admin claims pre-existing un-owned data, and only the admin has a bank.
+    if is_admin:
+        _claim_unowned(key)
+    item = PlaidItem.query.filter_by(owner=key).first()
     # Drop any old connection that isn't a SimpleFIN access URL (e.g. a leftover Plaid test link).
     if item and not str(item.access_token or "").startswith("https://"):
-        PlaidItem.query.delete()
-        PlaidTransaction.query.delete()
+        PlaidTransaction.query.filter_by(owner=key).delete()
+        db.session.delete(item)
         db.session.commit()
         item = None
     data, error = None, None
@@ -1098,32 +1177,35 @@ def budget():
             # every 6 hours; the "Refresh now" button and the scheduled job still
             # sync on demand.
             now_ts = int(datetime.now(timezone.utc).timestamp())
-            last = int(_get_setting("sf_last_sync", "0") or "0")
+            last = int(_get_setting("sf_last_sync", key, "0") or "0")
             if now_ts - last >= 6 * 3600:
-                _sf_sync(item)
+                _sf_sync(item, key)
         except Exception as e:
             error = str(e)
-        try:
-            data = _compute_budget(item)
-        except Exception as e:
-            error = error or str(e)
+    try:
+        data = _compute_budget(item, key)
+    except Exception as e:
+        error = error or str(e)
     return render_template('budget.html', item=item, data=data, error=error,
-                           page_title=_get_setting("budget_title", "Budget Planner"),
-                           page_note=_get_setting("budget_note", ""))
+                           show_connect=(is_admin and not item), is_admin=is_admin,
+                           page_title=_get_setting("budget_title", key, "Budget Planner"),
+                           page_note=_get_setting("budget_note", key, ""))
 
 @app.route('/budget/connect', methods=['POST'])
 def budget_connect():
     if not _is_admin():
         return redirect(url_for('login'))
+    key = _account_key()
     try:
         access_url = _sf_claim(request.form.get("setup_token", ""))
-        PlaidItem.query.delete()
-        PlaidTransaction.query.delete()
+        PlaidTransaction.query.filter_by(owner=key).delete()
+        for old in PlaidItem.query.filter_by(owner=key).all():
+            db.session.delete(old)
         db.session.add(PlaidItem(item_id="simplefin", access_token=access_url,
                                  institution_name="", cursor="",
-                                 created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+                                 created_at=datetime.now(timezone.utc).replace(tzinfo=None), owner=key))
         db.session.commit()
-        n = _sf_sync(PlaidItem.query.first())
+        n = _sf_sync(PlaidItem.query.filter_by(owner=key).first(), key)
         flash(f"Connected — pulled {n} transactions.")
     except Exception as e:
         flash(f"Couldn't connect: {e}")
@@ -1133,10 +1215,11 @@ def budget_connect():
 def budget_refresh():
     if not _is_admin():
         return redirect(url_for('login'))
-    item = PlaidItem.query.first()
+    key = _account_key()
+    item = PlaidItem.query.filter_by(owner=key).first()
     if item:
         try:
-            n = _sf_sync(item)
+            n = _sf_sync(item, key)
             flash(f"Updated — {n} transactions synced.")
         except Exception as e:
             flash(f"Couldn't refresh: {e}")
@@ -1144,8 +1227,9 @@ def budget_refresh():
 
 @app.route('/budget/item/add', methods=['POST'])
 def budget_item_add():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    key = _account_key()
     kind = request.form.get("kind")
     name = (request.form.get("name") or "").strip()[:120]
     freq = request.form.get("frequency") or "Monthly"
@@ -1155,7 +1239,7 @@ def budget_item_add():
     except ValueError:
         amount = 0.0
     if kind in ("bill", "income") and name and amount > 0 and freq in BUDGET_FREQS:
-        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat))
+        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat, owner=key))
         db.session.commit()
         flash(f"Added {name}.")
     else:
@@ -1164,9 +1248,9 @@ def budget_item_add():
 
 @app.route('/budget/item/<int:item_id>/edit', methods=['POST'])
 def budget_item_edit(item_id):
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    bi = db.session.get(BudgetItem, item_id)
+    bi = BudgetItem.query.filter_by(id=item_id, owner=_account_key()).first()
     if bi:
         name = (request.form.get("name") or bi.name).strip()[:120]
         freq = request.form.get("frequency") or bi.frequency
@@ -1183,9 +1267,9 @@ def budget_item_edit(item_id):
 
 @app.route('/budget/item/<int:item_id>/delete', methods=['POST'])
 def budget_item_delete(item_id):
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    bi = db.session.get(BudgetItem, item_id)
+    bi = BudgetItem.query.filter_by(id=item_id, owner=_account_key()).first()
     if bi:
         db.session.delete(bi)
         db.session.commit()
@@ -1194,10 +1278,11 @@ def budget_item_delete(item_id):
 
 @app.route('/budget/detected/edit', methods=['POST'])
 def budget_detected_edit():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    key = _account_key()
     kind = request.form.get("kind")
-    key = (request.form.get("key") or "").strip()[:160]
+    key_m = (request.form.get("key") or "").strip()[:160]
     name = (request.form.get("name") or "").strip()[:120]
     freq = request.form.get("frequency") or "Monthly"
     cat = (request.form.get("category") or "Other").strip()[:60]
@@ -1207,31 +1292,32 @@ def budget_detected_edit():
         amount = 0.0
     if kind in ("bill", "income") and name and amount > 0 and freq in BUDGET_FREQS:
         # Replace the auto-detected item with an editable manual copy at the new numbers.
-        if key and not IgnoredRecurring.query.filter_by(merchant_key=key).first():
-            db.session.add(IgnoredRecurring(merchant_key=key, name=name))
-        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat))
+        if key_m and not IgnoredRecurring.query.filter_by(merchant_key=key_m, owner=key).first():
+            db.session.add(IgnoredRecurring(merchant_key=key_m, name=name, owner=key))
+        db.session.add(BudgetItem(kind=kind, name=name, amount=amount, frequency=freq, category=cat, owner=key))
         db.session.commit()
         flash(f"Updated {name}.")
     return redirect(url_for('budget'))
 
 @app.route('/budget/ignore', methods=['POST'])
 def budget_ignore():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    owner = _account_key()
     key = (request.form.get("key") or "").strip()[:160]
     name = (request.form.get("name") or "").strip()[:120]
-    if key and not IgnoredRecurring.query.filter_by(merchant_key=key).first():
-        db.session.add(IgnoredRecurring(merchant_key=key, name=name))
+    if key and not IgnoredRecurring.query.filter_by(merchant_key=key, owner=owner).first():
+        db.session.add(IgnoredRecurring(merchant_key=key, name=name, owner=owner))
         db.session.commit()
         flash(f"Hid {name or 'that item'}.")
     return redirect(url_for('budget'))
 
 @app.route('/budget/unignore', methods=['POST'])
 def budget_unignore():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
     key = (request.form.get("key") or "").strip()[:160]
-    g = IgnoredRecurring.query.filter_by(merchant_key=key).first()
+    g = IgnoredRecurring.query.filter_by(merchant_key=key, owner=_account_key()).first()
     if g:
         db.session.delete(g)
         db.session.commit()
@@ -1240,23 +1326,24 @@ def budget_unignore():
 
 @app.route('/budget/transactions')
 def budget_transactions():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.all()}
+    owner = _account_key()
+    overrides = {o.merchant_key: o.category for o in MerchantCategory.query.filter_by(owner=owner).all()}
     rows = []
-    for t in PlaidTransaction.query.order_by(PlaidTransaction.date.desc()).all():
+    for t in PlaidTransaction.query.filter_by(owner=owner).order_by(PlaidTransaction.date.desc()).all():
         if getattr(t, "hidden", False):
             continue
-        key = _merchant_key(t.merchant_name or t.name)
+        mk = _merchant_key(t.merchant_name or t.name)
         rows.append({"date": t.date, "name": t.name or t.merchant_name,
-                     "category": overrides.get(key, t.category or "Other"),
-                     "amount": t.amount, "pending": t.pending, "key": key})
+                     "category": overrides.get(mk, t.category or "Other"),
+                     "amount": t.amount, "pending": t.pending, "key": mk})
     return render_template('transactions.html', txns=rows,
-                           page_title=_get_setting("budget_title", "Budget Planner"))
+                           page_title=_get_setting("budget_title", owner, "Budget Planner"))
 
 @app.route('/budget/account/add', methods=['POST'])
 def budget_account_add():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
     name = (request.form.get("name") or "").strip()[:80]
     try:
@@ -1264,16 +1351,16 @@ def budget_account_add():
     except ValueError:
         bal = 0.0
     if name:
-        db.session.add(ManualAccount(name=name, balance=bal))
+        db.session.add(ManualAccount(name=name, balance=bal, owner=_account_key()))
         db.session.commit()
         flash(f"Added {name}.")
     return redirect(url_for('budget'))
 
 @app.route('/budget/account/<int:acct_id>/edit', methods=['POST'])
 def budget_account_edit(acct_id):
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    ma = db.session.get(ManualAccount, acct_id)
+    ma = ManualAccount.query.filter_by(id=acct_id, owner=_account_key()).first()
     if ma:
         ma.name = (request.form.get("name") or ma.name).strip()[:80]
         try:
@@ -1286,9 +1373,9 @@ def budget_account_edit(acct_id):
 
 @app.route('/budget/account/<int:acct_id>/delete', methods=['POST'])
 def budget_account_delete(acct_id):
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
-    ma = db.session.get(ManualAccount, acct_id)
+    ma = ManualAccount.query.filter_by(id=acct_id, owner=_account_key()).first()
     if ma:
         db.session.delete(ma)
         db.session.commit()
@@ -1297,14 +1384,15 @@ def budget_account_delete(acct_id):
 
 @app.route('/budget/txn-category', methods=['POST'])
 def budget_txn_category():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    owner = _account_key()
     key = (request.form.get("key") or "").strip()[:160]
     cat = (request.form.get("category") or "").strip()[:60]
     if key and cat:
-        o = MerchantCategory.query.filter_by(merchant_key=key).first()
+        o = MerchantCategory.query.filter_by(merchant_key=key, owner=owner).first()
         if not o:
-            o = MerchantCategory(merchant_key=key); db.session.add(o)
+            o = MerchantCategory(merchant_key=key, owner=owner); db.session.add(o)
         o.category = cat
         db.session.commit()
         flash("Category saved — applies to every charge from this merchant.")
@@ -1317,10 +1405,11 @@ def budget_cron_refresh():
     provided = request.headers.get("X-Cron-Key", "")
     if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         return ("", 403)
-    item = PlaidItem.query.first()
-    if item and str(item.access_token or "").startswith("https://"):
+    item = next((i for i in PlaidItem.query.all()
+                 if str(i.access_token or "").startswith("https://")), None)
+    if item:
         try:
-            n = _sf_sync(item)
+            n = _sf_sync(item, item.owner)
             return jsonify({"ok": True, "synced": n})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 502
@@ -1328,8 +1417,9 @@ def budget_cron_refresh():
 
 @app.route('/budget/limit/set', methods=['POST'])
 def budget_limit_set():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    owner = _account_key()
     cat = (request.form.get("category") or "").strip()[:60]
     raw = request.form.get("amount")
     try:
@@ -1337,11 +1427,11 @@ def budget_limit_set():
     except ValueError:
         amt = 0.0
     if cat:
-        row = next((r for r in BudgetLimit.query.all()
+        row = next((r for r in BudgetLimit.query.filter_by(owner=owner).all()
                     if (r.category or "").strip().lower() == cat.lower()), None)
         if amt and amt > 0:
             if not row:
-                row = BudgetLimit(category=cat); db.session.add(row)
+                row = BudgetLimit(category=cat, owner=owner); db.session.add(row)
             row.monthly_limit = amt
             db.session.commit()
             flash(f"Limit for {cat}: ${amt:.0f}/mo.")
@@ -1352,12 +1442,13 @@ def budget_limit_set():
 
 @app.route('/budget/settings', methods=['POST'])
 def budget_settings():
-    if not _is_admin():
+    if not _is_logged_in():
         return redirect(url_for('login'))
+    owner = _account_key()
     title = (request.form.get("title") or "").strip()[:80] or "Budget Planner"
     note = (request.form.get("note") or "").strip()[:300]
-    _set_setting("budget_title", title)
-    _set_setting("budget_note", note)
+    _set_setting("budget_title", owner, title)
+    _set_setting("budget_note", owner, note)
     db.session.commit()
     flash("Page updated.")
     return redirect(url_for('budget'))
@@ -1366,8 +1457,10 @@ def budget_settings():
 def budget_disconnect():
     if not _is_admin():
         return redirect(url_for('login'))
-    PlaidItem.query.delete()
-    PlaidTransaction.query.delete()
+    key = _account_key()
+    PlaidTransaction.query.filter_by(owner=key).delete()
+    for it in PlaidItem.query.filter_by(owner=key).all():
+        db.session.delete(it)
     db.session.commit()
     flash("Bank disconnected.")
     return redirect(url_for('budget'))
