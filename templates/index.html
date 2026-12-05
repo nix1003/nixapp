@@ -10,6 +10,21 @@
     .hdr-actions a { text-decoration:none; }
     .hdr-btn { background-color:transparent; border:2px solid white; color:white; padding:0.4rem 0.7rem; border-radius:999px; font-size:0.85rem; cursor:pointer; transition:background-color 0.3s ease, color 0.3s ease; }
     .hdr-btn:hover { background-color:white; color:#222; }
+    .signup-overlay { position:fixed; inset:0; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center; z-index:1000; padding:1rem; }
+    .signup-overlay[hidden] { display:none; }
+    .signup-card { background:#fff; color:#333; border-radius:12px; max-width:380px; width:100%; padding:1.75rem 1.5rem; box-shadow:0 10px 40px rgba(0,0,0,0.3); text-align:center; box-sizing:border-box; }
+    .signup-card h2 { margin:0 0 0.5rem; color:#222; }
+    .signup-card p { margin:0 0 1rem; color:#555; font-size:0.95rem; }
+    .signup-card ul { list-style:none; padding:0; margin:0 0 1.25rem; text-align:left; display:inline-block; }
+    .signup-card li { padding:0.3rem 0; font-size:0.95rem; color:#333; }
+    .signup-card li::before { content:"\2713"; color:#2e7d32; font-weight:bold; margin-right:0.5rem; }
+    .signup-card .soon { color:#999; font-size:0.78rem; margin-left:0.3rem; }
+    .signup-actions { display:flex; gap:0.5rem; justify-content:center; flex-wrap:wrap; }
+    .signup-actions a { text-decoration:none; }
+    .signup-btn { border:none; cursor:pointer; font-size:0.95rem; padding:0.6rem 1.3rem; border-radius:999px; }
+    .signup-btn.primary { background:#1565c0; color:#fff; }
+    .signup-btn.ghost { background:#eee; color:#444; }
+    .signup-later { display:block; margin-top:0.9rem; background:none; border:none; color:#999; font-size:0.85rem; cursor:pointer; text-decoration:underline; }
     @media (max-width:600px) { .hdr-actions { top:50%; transform:translateY(-50%); } }
   </style>
 </head>
@@ -63,7 +78,7 @@
       </a>
 
       {% if session.get('user_type') in ['admin', 'user'] %}
-      <!-- Admins and level-2 users -->
+      <!-- Admins and jr admins -->
       <a href="{{ url_for('inbox') }}" class="project-card">
         <h2>Inbox</h2>
         <p>Email for any address @nixapp.org.</p>
@@ -86,6 +101,40 @@
       &copy; 2025 NixApp
     </footer>
   </div>
+
+  {% if session.get('user_type') not in ['admin', 'user', 'member'] %}
+  <!-- First-visit sign-up prompt for logged-out visitors -->
+  <div id="signupOverlay" class="signup-overlay" hidden>
+    <div class="signup-card" role="dialog" aria-modal="true" aria-labelledby="signupTitle">
+      <h2 id="signupTitle">Unlock all features</h2>
+      <p>Create a free account to get the most out of NixApp.</p>
+      <ul>
+        <li>Inbox</li>
+        <li>Budget planner</li>
+        <li>Workout plan <span class="soon">soon</span></li>
+        <li>Diet plan <span class="soon">soon</span></li>
+      </ul>
+      <div class="signup-actions">
+        <a href="{{ url_for('signup') }}"><button type="button" class="signup-btn primary">Create account</button></a>
+        <a href="{{ url_for('login') }}"><button type="button" class="signup-btn ghost">Log in</button></a>
+      </div>
+      <button type="button" id="signupLater" class="signup-later">Maybe later</button>
+    </div>
+  </div>
+  <script>
+    (function(){
+      var KEY='nixapp_signup_prompt_seen';
+      var overlay=document.getElementById('signupOverlay');
+      var seen; try { seen = localStorage.getItem(KEY)==='1'; } catch(e){ seen=false; }
+      if(!seen && overlay){ overlay.hidden=false; }
+      function dismiss(){ if(overlay) overlay.hidden=true; try{ localStorage.setItem(KEY,'1'); }catch(e){} }
+      var later=document.getElementById('signupLater');
+      if(later) later.addEventListener('click', dismiss);
+      if(overlay) overlay.addEventListener('click', function(e){ if(e.target===overlay) dismiss(); });
+      document.addEventListener('keydown', function(e){ if(e.key==='Escape') dismiss(); });
+    })();
+  </script>
+  {% endif %}
 
   <!-- Particles.js script -->
   <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>

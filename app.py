@@ -91,7 +91,7 @@ db = SQLAlchemy(app)
 
 # Accounts come from environment variables, as comma-separated username:hash pairs:
 #   ADMINS = username:hash,username2:hash2   (full admins: inventory, downloads, email)
-#   USERS  = username:hash,username2:hash2   (level-2 users: email pages only)
+#   USERS  = username:hash,username2:hash2   (jr admins: email pages only)
 # Make a hash with:
 #   python -c "from werkzeug.security import generate_password_hash; print(generate_password_hash('NEW_PASSWORD'))"
 # If neither is set, nobody can log in.
@@ -108,7 +108,7 @@ USERS = _load_accounts("USERS")
 # If a name appears in both, the admin account wins.
 USERS = {name: h for name, h in USERS.items() if name not in ADMINS}
 print(f"[nixapp] admin accounts loaded: {sorted(ADMINS)}", file=sys.stderr, flush=True)
-print(f"[nixapp] user accounts loaded: {sorted(USERS)}", file=sys.stderr, flush=True)
+print(f"[nixapp] jr admin accounts loaded: {sorted(USERS)}", file=sys.stderr, flush=True)
 
 # Database model
 class InventoryItem(db.Model):
@@ -528,7 +528,7 @@ def _is_admin():
     return session.get('user_type') == 'admin'
 
 def _is_staff():
-    # Full admins and level-2 users can both reach the email pages.
+    # Full admins and jr admins can both reach the email pages.
     return session.get('user_type') in ('admin', 'user')
 
 def _is_logged_in():
