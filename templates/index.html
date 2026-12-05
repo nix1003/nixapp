@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>NixApp | Projects</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .hdr-actions { position:absolute; top:1.2rem; right:1rem; display:flex; gap:0.5rem; align-items:center; z-index:2; }
+    .hdr-actions a { text-decoration:none; }
+    .hdr-btn { background-color:transparent; border:2px solid white; color:white; padding:0.4rem 0.7rem; border-radius:999px; font-size:0.85rem; cursor:pointer; transition:background-color 0.3s ease, color 0.3s ease; }
+    .hdr-btn:hover { background-color:white; color:#222; }
+    @media (max-width:600px) { .hdr-actions { top:50%; transform:translateY(-50%); } }
+  </style>
 </head>
 <body>
   <!-- Particle background -->
@@ -20,15 +27,16 @@
       </a>
       <h1>NixApp</h1>
 
-      {% if session.get('user_type') in ['admin', 'user', 'member'] %}
-        <a href="{{ url_for('logout') }}">
-          <button id="loginBtn">Logout</button>
-        </a>
-      {% else %}
-        <a href="{{ url_for('login') }}">
-          <button id="loginBtn">Log in</button>
-        </a>
-      {% endif %}
+      <div class="hdr-actions">
+        {% if session.get('user_type') == 'admin' %}
+          <a href="{{ url_for('members') }}"><button type="button" class="hdr-btn">Members</button></a>
+        {% endif %}
+        {% if session.get('user_type') in ['admin', 'user', 'member'] %}
+          <a href="{{ url_for('logout') }}"><button type="button" class="hdr-btn">Logout</button></a>
+        {% else %}
+          <a href="{{ url_for('login') }}"><button type="button" class="hdr-btn">Log in</button></a>
+        {% endif %}
+      </div>
     </header>               
 
     <!-- Main content -->
@@ -70,13 +78,7 @@
       </a>
       {% endif %}
 
-      {% if session.get('user_type') == 'admin' %}
-      <!-- Admin only -->
-      <a href="{{ url_for('members') }}" class="project-card">
-        <h2>Members</h2>
-        <p>Approve sign-ups and manage member accounts.</p>
-      </a>
-      {% endif %}
+
     </main>
 
     <!-- Footer -->
