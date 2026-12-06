@@ -86,10 +86,18 @@
       {% endif %}
 
       {% if session.get('user_type') in ['admin', 'user', 'member'] %}
-      <!-- Any signed-in account gets their own budget -->
+      <!-- Any signed-in account -->
       <a href="{{ url_for('budget') }}" class="project-card">
         <h2>Budget</h2>
         <p>Plan your monthly bills, income, and limits.</p>
+      </a>
+      <a href="{{ url_for('workout') }}" class="project-card">
+        <h2>Workout Scheduler</h2>
+        <p>Plan your workouts for the week.</p>
+      </a>
+      <a href="{{ url_for('diet') }}" class="project-card">
+        <h2>Diet Plan</h2>
+        <p>Plan your meals and prep for the week.</p>
       </a>
       {% endif %}
 
@@ -111,8 +119,8 @@
       <ul>
         <li>Inbox</li>
         <li>Budget planner</li>
-        <li>Workout plan <span class="soon">soon</span></li>
-        <li>Diet plan <span class="soon">soon</span></li>
+        <li>Workout plan</li>
+        <li>Diet plan</li>
       </ul>
       <div class="signup-actions">
         <a href="{{ url_for('signup') }}"><button type="button" class="signup-btn primary">Create account</button></a>

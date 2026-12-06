@@ -214,6 +214,27 @@ class Member(db.Model):
     status = db.Column(db.String(20), default="pending")  # pending | approved | disabled
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
+class WorkoutEntry(db.Model):
+    # Per-user workout schedule. owner is the account key (same scheme as budget).
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(64), index=True)
+    day = db.Column(db.String(10))         # Monday..Sunday
+    time = db.Column(db.String(20))        # optional, free text e.g. "6:00 AM"
+    title = db.Column(db.String(120))
+    detail = db.Column(db.Text)            # exercises / sets / reps / notes
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+class MealEntry(db.Model):
+    # Per-user meal / diet plan.
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(64), index=True)
+    day = db.Column(db.String(10))         # Monday..Sunday
+    meal = db.Column(db.String(20))        # Breakfast / Lunch / Dinner / Snack
+    name = db.Column(db.String(160))
+    detail = db.Column(db.Text)            # ingredients / prep notes
+    calories = db.Column(db.Integer)       # optional
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -1464,6 +1485,130 @@ def budget_disconnect():
     db.session.commit()
     flash("Bank disconnected.")
     return redirect(url_for('budget'))
+
+# ---------------- Workout scheduler & diet plan (members and up) ----------------
+
+WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+MEAL_TYPES = ["Breakfast", "Lunch", "Dinner", "Snack"]
+
+def _group_by_day(entries):
+    groups = {d: [] for d in WEEK_DAYS}
+    for e in entries:
+        groups.setdefault(e.day if e.day in groups else "Other", []).append(e)
+    if not groups.get("Other"):
+        groups.pop("Other", None)
+    return groups
+
+@app.route('/workout')
+def workout():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    entries = WorkoutEntry.query.filter_by(owner=_account_key()).all()
+    entries.sort(key=lambda e: (e.time or "~", e.id))
+    return render_template('workout.html', by_day=_group_by_day(entries),
+                           days=WEEK_DAYS, total=len(entries))
+
+@app.route('/workout/add', methods=['POST'])
+def workout_add():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    day = request.form.get('day')
+    title = (request.form.get('title') or '').strip()[:120]
+    tm = (request.form.get('time') or '').strip()[:20]
+    detail = (request.form.get('detail') or '').strip()[:2000]
+    if title and day in WEEK_DAYS:
+        db.session.add(WorkoutEntry(owner=_account_key(), day=day, time=tm, title=title, detail=detail))
+        db.session.commit()
+        flash(f"Added {title}.")
+    return redirect(url_for('workout'))
+
+@app.route('/workout/edit/<int:eid>', methods=['POST'])
+def workout_edit(eid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    e = WorkoutEntry.query.filter_by(id=eid, owner=_account_key()).first()
+    if e:
+        day = request.form.get('day')
+        if day in WEEK_DAYS:
+            e.day = day
+        e.time = (request.form.get('time') or '').strip()[:20]
+        e.title = (request.form.get('title') or e.title).strip()[:120]
+        e.detail = (request.form.get('detail') or '').strip()[:2000]
+        db.session.commit()
+        flash("Updated.")
+    return redirect(url_for('workout'))
+
+@app.route('/workout/delete/<int:eid>', methods=['POST'])
+def workout_delete(eid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    e = WorkoutEntry.query.filter_by(id=eid, owner=_account_key()).first()
+    if e:
+        db.session.delete(e); db.session.commit()
+        flash("Removed.")
+    return redirect(url_for('workout'))
+
+@app.route('/diet')
+def diet():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    entries = MealEntry.query.filter_by(owner=_account_key()).all()
+    order = {m: i for i, m in enumerate(MEAL_TYPES)}
+    entries.sort(key=lambda e: (order.get(e.meal, 9), e.id))
+    return render_template('diet.html', by_day=_group_by_day(entries),
+                           days=WEEK_DAYS, meals=MEAL_TYPES, total=len(entries))
+
+@app.route('/diet/add', methods=['POST'])
+def diet_add():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    day = request.form.get('day')
+    meal = request.form.get('meal')
+    name = (request.form.get('name') or '').strip()[:160]
+    detail = (request.form.get('detail') or '').strip()[:2000]
+    try:
+        cals = int(request.form.get('calories')) if (request.form.get('calories') or '').strip() else None
+    except ValueError:
+        cals = None
+    if name and day in WEEK_DAYS:
+        db.session.add(MealEntry(owner=_account_key(), day=day,
+                                 meal=meal if meal in MEAL_TYPES else "Meal",
+                                 name=name, detail=detail, calories=cals))
+        db.session.commit()
+        flash(f"Added {name}.")
+    return redirect(url_for('diet'))
+
+@app.route('/diet/edit/<int:eid>', methods=['POST'])
+def diet_edit(eid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    e = MealEntry.query.filter_by(id=eid, owner=_account_key()).first()
+    if e:
+        day = request.form.get('day')
+        if day in WEEK_DAYS:
+            e.day = day
+        meal = request.form.get('meal')
+        if meal in MEAL_TYPES:
+            e.meal = meal
+        e.name = (request.form.get('name') or e.name).strip()[:160]
+        e.detail = (request.form.get('detail') or '').strip()[:2000]
+        try:
+            e.calories = int(request.form.get('calories')) if (request.form.get('calories') or '').strip() else None
+        except ValueError:
+            pass
+        db.session.commit()
+        flash("Updated.")
+    return redirect(url_for('diet'))
+
+@app.route('/diet/delete/<int:eid>', methods=['POST'])
+def diet_delete(eid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    e = MealEntry.query.filter_by(id=eid, owner=_account_key()).first()
+    if e:
+        db.session.delete(e); db.session.commit()
+        flash("Removed.")
+    return redirect(url_for('diet'))
 
 # ---------------------------- #
 
