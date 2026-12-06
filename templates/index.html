@@ -34,6 +34,39 @@
       .hdr-btn { padding:0.2rem 0.4rem; font-size:0.66rem; }
       header h1 { font-size:1rem; }
     }
+
+    /* Home cards: even responsive grid instead of one tall column */
+    main.container.index-page {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1rem;
+      align-items: stretch;
+      justify-items: stretch;
+      max-width: 920px;
+      width: 100%;
+      padding: 1.5rem 1rem 2.5rem;
+    }
+    main.container.index-page .project-card {
+      max-width: none;
+      width: auto;
+      margin: 0;
+      padding: 1.1rem 1.2rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    main.container.index-page .project-card h2 { margin: 0 0 0.3rem; }
+    main.container.index-page .project-card p { margin: 0; }
+    @media (max-width: 640px) {
+      main.container.index-page {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 0.6rem;
+        padding: 1rem 0.75rem 2rem;
+      }
+      main.container.index-page .project-card { padding: 0.9rem; }
+      main.container.index-page .project-card h2 { font-size: 1.05rem; }
+      main.container.index-page .project-card p { font-size: 0.82rem; }
+    }
   </style>
 </head>
 <body>
