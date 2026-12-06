@@ -35,13 +35,13 @@
       header h1 { font-size:1rem; }
     }
 
-    /* Home cards: two columns of long rectangles (approx 4 rows tall) */
+    /* Home cards: two columns of big centered tiles (~4 rows tall) */
     main.container.index-page {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
-      gap: 0.9rem;
+      gap: 1.1rem;
       align-items: stretch;
-      max-width: 920px;
+      max-width: 960px;
       width: 100%;
       padding: 1.5rem 1rem 2.5rem;
     }
@@ -49,19 +49,21 @@
       max-width: none;
       width: auto;
       margin: 0;
-      padding: 0.9rem 1.3rem;
-      min-height: 78px;
+      padding: 1.6rem 1.4rem;
+      min-height: 120px;
       display: flex;
       flex-direction: column;
+      align-items: center;
       justify-content: center;
+      text-align: center;
     }
-    main.container.index-page .project-card h2 { margin: 0 0 0.25rem; font-size: 1.15rem; }
-    main.container.index-page .project-card p { margin: 0; font-size: 0.9rem; }
+    main.container.index-page .project-card h2 { margin: 0 0 0.4rem; font-size: 1.5rem; }
+    main.container.index-page .project-card p { margin: 0; font-size: 1.02rem; }
     @media (max-width: 640px) {
-      main.container.index-page { gap: 0.6rem; padding: 1rem 0.75rem 2rem; }
-      main.container.index-page .project-card { padding: 0.75rem 0.85rem; min-height: 70px; }
-      main.container.index-page .project-card h2 { font-size: 1rem; }
-      main.container.index-page .project-card p { font-size: 0.78rem; }
+      main.container.index-page { gap: 0.7rem; padding: 1rem 0.75rem 2rem; }
+      main.container.index-page .project-card { padding: 1.1rem 0.9rem; min-height: 96px; }
+      main.container.index-page .project-card h2 { font-size: 1.15rem; }
+      main.container.index-page .project-card p { font-size: 0.85rem; }
     }
   </style>
 </head>
