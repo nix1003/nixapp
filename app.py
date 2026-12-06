@@ -238,6 +238,7 @@ class MealEntry(db.Model):
     name = db.Column(db.String(160))
     detail = db.Column(db.Text)            # ingredients / prep notes
     calories = db.Column(db.Integer)       # optional
+    protein = db.Column(db.Integer)        # optional, grams
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 # Create tables, and load inventory_seed.json the first time the database is empty
@@ -336,12 +337,16 @@ def _migrate_workout_fields():
             "reps": "VARCHAR(40)", "weight": "VARCHAR(40)"}
     with app.app_context():
         with db.engine.begin() as conn:
-            if "workout_entry" not in set(inspect(conn).get_table_names()):
-                return
-            existing = {c["name"] for c in inspect(conn).get_columns("workout_entry")}
-            for name, typ in cols.items():
-                if name not in existing:
-                    conn.execute(text(f"ALTER TABLE workout_entry ADD COLUMN {name} {typ}"))
+            tables = set(inspect(conn).get_table_names())
+            if "workout_entry" in tables:
+                existing = {c["name"] for c in inspect(conn).get_columns("workout_entry")}
+                for name, typ in cols.items():
+                    if name not in existing:
+                        conn.execute(text(f"ALTER TABLE workout_entry ADD COLUMN {name} {typ}"))
+            if "meal_entry" in tables:
+                mcols = {c["name"] for c in inspect(conn).get_columns("meal_entry")}
+                if "protein" not in mcols:
+                    conn.execute(text("ALTER TABLE meal_entry ADD COLUMN protein INTEGER"))
 
 _init_db()
 _migrate_budget_owner()
@@ -1603,8 +1608,23 @@ def diet():
     entries = MealEntry.query.filter_by(owner=_account_key()).all()
     order = {m: i for i, m in enumerate(MEAL_TYPES)}
     entries.sort(key=lambda e: (order.get(e.meal, 9), e.id))
-    return render_template('diet.html', by_day=_group_by_day(entries),
-                           days=WEEK_DAYS, meals=MEAL_TYPES, total=len(entries))
+    groups = {d: [] for d in (["Everyday"] + WEEK_DAYS)}
+    for e in entries:
+        groups.setdefault(e.day if e.day in groups else "Other", []).append(e)
+    everyday = groups.get("Everyday", [])
+    ev_cal = sum((e.calories or 0) for e in everyday)
+    ev_pro = sum((e.protein or 0) for e in everyday)
+    # Each weekday's totals include the everyday items.
+    day_totals = {}
+    for d in WEEK_DAYS:
+        day_totals[d] = {
+            "cal": sum((e.calories or 0) for e in groups.get(d, [])) + ev_cal,
+            "protein": sum((e.protein or 0) for e in groups.get(d, [])) + ev_pro,
+        }
+    return render_template('diet.html', by_day=groups, days=WEEK_DAYS,
+                           diet_days=(WEEK_DAYS + ["Everyday"]), meals=MEAL_TYPES,
+                           day_totals=day_totals, ev_cal=ev_cal, ev_pro=ev_pro,
+                           total=len(entries))
 
 @app.route('/diet/add', methods=['POST'])
 def diet_add():
@@ -1614,14 +1634,16 @@ def diet_add():
     meal = request.form.get('meal')
     name = (request.form.get('name') or '').strip()[:160]
     detail = (request.form.get('detail') or '').strip()[:2000]
-    try:
-        cals = int(request.form.get('calories')) if (request.form.get('calories') or '').strip() else None
-    except ValueError:
-        cals = None
-    if name and day in WEEK_DAYS:
+    def _intf(k):
+        try:
+            return int(request.form.get(k)) if (request.form.get(k) or '').strip() else None
+        except ValueError:
+            return None
+    cals = _intf('calories'); prot = _intf('protein')
+    if name and (day in WEEK_DAYS or day == "Everyday"):
         db.session.add(MealEntry(owner=_account_key(), day=day,
                                  meal=meal if meal in MEAL_TYPES else "Meal",
-                                 name=name, detail=detail, calories=cals))
+                                 name=name, detail=detail, calories=cals, protein=prot))
         db.session.commit()
         flash(f"Added {name}.")
     return redirect(url_for('diet'))
@@ -1633,17 +1655,20 @@ def diet_edit(eid):
     e = MealEntry.query.filter_by(id=eid, owner=_account_key()).first()
     if e:
         day = request.form.get('day')
-        if day in WEEK_DAYS:
+        if day in WEEK_DAYS or day == "Everyday":
             e.day = day
         meal = request.form.get('meal')
         if meal in MEAL_TYPES:
             e.meal = meal
         e.name = (request.form.get('name') or e.name).strip()[:160]
         e.detail = (request.form.get('detail') or '').strip()[:2000]
-        try:
-            e.calories = int(request.form.get('calories')) if (request.form.get('calories') or '').strip() else None
-        except ValueError:
-            pass
+        for attr, k in (("calories", "calories"), ("protein", "protein")):
+            raw = request.form.get(k)
+            if raw is not None:
+                try:
+                    setattr(e, attr, int(raw) if raw.strip() else None)
+                except ValueError:
+                    pass
         db.session.commit()
         flash("Updated.")
     return redirect(url_for('diet'))

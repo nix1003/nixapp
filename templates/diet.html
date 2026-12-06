@@ -7,28 +7,33 @@
   <title>Diet Plan | NixApp</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <style>
-    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:760px; margin:2rem auto; box-sizing:border-box; }
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:780px; margin:2rem auto; box-sizing:border-box; }
     .wrap h2 { text-align:center; color:#444; margin-top:0; }
     .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
     .day { margin-top:1.4rem; }
-    .day h3 { margin:0 0 0.4rem; color:#333; border-bottom:2px solid #eee; padding-bottom:0.3rem; font-size:1.05rem; }
-    .entry { border:1px solid #eee; border-radius:8px; padding:0.6rem 0.8rem; margin-bottom:0.5rem; }
+    .day h3 { margin:0 0 0.4rem; color:#333; border-bottom:2px solid #eee; padding-bottom:0.3rem; font-size:1.05rem; display:flex; justify-content:space-between; align-items:baseline; gap:0.5rem; flex-wrap:wrap; }
+    .day h3 .tot { font-size:0.8rem; font-weight:600; color:#1565c0; }
+    .everyday h3 { border-bottom-color:#cdddff; }
+    .everyday { background:#f6f9ff; border:1px solid #e3ecff; border-radius:10px; padding:0.6rem 0.9rem; }
+    .entry { border:1px solid #eee; border-radius:8px; padding:0.6rem 0.8rem; margin-bottom:0.5rem; background:#fff; }
     .entry .top { display:flex; justify-content:space-between; align-items:baseline; gap:0.5rem; }
     .entry .name { font-weight:600; color:#222; }
     .entry .meal { color:#2e7d32; font-size:0.8rem; text-transform:uppercase; letter-spacing:0.03em; }
-    .entry .cals { color:#888; font-size:0.85rem; white-space:nowrap; }
+    .entry .nums { color:#555; font-size:0.85rem; white-space:nowrap; }
+    .entry .nums b { color:#1565c0; }
     .entry .detail { color:#555; font-size:0.9rem; white-space:pre-wrap; margin-top:0.25rem; }
     .muted { color:#888; font-size:0.9rem; }
     details.edit { margin-top:0.4rem; }
     details.edit summary { cursor:pointer; color:#1565c0; font-size:0.82rem; }
     .fields { display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.5rem; }
     .fields input, .fields select, .fields textarea { padding:0.4rem; border:1px solid #ccc; border-radius:6px; font-size:0.9rem; box-sizing:border-box; }
-    .fields textarea { width:100%; min-height:48px; }
+    .fields textarea { width:100%; min-height:44px; }
     .mini { font-size:0.8rem; padding:0.3rem 0.7rem; border-radius:6px; border:none; cursor:pointer; }
     .mini.save { background:#2e7d32; color:#fff; } .mini.del { background:#fde7e7; color:#b71c1c; }
     .addbox { margin-top:1.5rem; border-top:2px solid #eee; padding-top:1rem; }
     .addbox h3 { margin:0 0 0.6rem; color:#333; font-size:1rem; }
     .btn { background:#1565c0; color:#fff; border:none; padding:0.5rem 1.1rem; border-radius:999px; cursor:pointer; font-size:0.9rem; }
+    .w-sm { width:100px; } .w-md { width:140px; } .w-lg { flex:1; min-width:150px; }
   </style>
 </head>
 <body>
@@ -50,38 +55,51 @@
         {% endif %}{% endwith %}
 
         {% if total == 0 %}
-          <p class="muted" style="text-align:center;">No meals planned yet. Add your first one below.</p>
+          <p class="muted" style="text-align:center;">No meals planned yet. Add your first one below &mdash; set the day to &ldquo;Everyday&rdquo; for things you eat daily (snacks, shakes, etc.).</p>
+        {% endif %}
+
+        {% macro entry_card(e) %}
+          <div class="entry">
+            <div class="top">
+              <span><span class="meal">{{ e.meal }}</span> &middot; <span class="name">{{ e.name }}</span></span>
+              <span class="nums">{% if e.calories %}{{ e.calories }} cal{% endif %}{% if e.calories and e.protein %} &middot; {% endif %}{% if e.protein %}<b>{{ e.protein }}g</b>{% endif %}</span>
+            </div>
+            {% if e.detail %}<div class="detail">{{ e.detail }}</div>{% endif %}
+            <details class="edit">
+              <summary>Edit</summary>
+              <form method="post" action="{{ url_for('diet_edit', eid=e.id) }}">
+                <div class="fields">
+                  <select name="day" class="w-md">{% for d in diet_days %}<option value="{{ d }}" {{ 'selected' if d==e.day }}>{{ d }}</option>{% endfor %}</select>
+                  <select name="meal" class="w-md">{% for mt in meals %}<option value="{{ mt }}" {{ 'selected' if mt==e.meal }}>{{ mt }}</option>{% endfor %}</select>
+                  <input type="text" name="name" value="{{ e.name }}" placeholder="Meal" class="w-lg">
+                  <input type="number" name="calories" value="{{ e.calories or '' }}" placeholder="Cal" class="w-sm">
+                  <input type="number" name="protein" value="{{ e.protein or '' }}" placeholder="Protein g" class="w-sm">
+                  <textarea name="detail" placeholder="Ingredients / prep notes">{{ e.detail or '' }}</textarea>
+                  <button class="mini save" type="submit">Save</button>
+                </div>
+              </form>
+              <form method="post" action="{{ url_for('diet_delete', eid=e.id) }}" onsubmit="return confirm('Delete this meal?');" style="margin-top:0.4rem;">
+                <button class="mini del" type="submit">Delete</button>
+              </form>
+            </details>
+          </div>
+        {% endmacro %}
+
+        {% if by_day.get('Everyday') %}
+        <div class="day everyday">
+          <h3>Every day <span class="tot">{% if ev_cal %}{{ ev_cal }} cal{% endif %}{% if ev_cal and ev_pro %} &middot; {% endif %}{% if ev_pro %}{{ ev_pro }}g protein{% endif %}</span></h3>
+          <p class="muted" style="margin:0 0 0.5rem;">Counted toward every day below.</p>
+          {% for e in by_day['Everyday'] %}{{ entry_card(e) }}{% endfor %}
+        </div>
         {% endif %}
 
         {% for day in days %}
           {% if by_day.get(day) %}
           <div class="day">
-            <h3>{{ day }}</h3>
-            {% for e in by_day[day] %}
-            <div class="entry">
-              <div class="top">
-                <span><span class="meal">{{ e.meal }}</span> &middot; <span class="name">{{ e.name }}</span></span>
-                {% if e.calories %}<span class="cals">{{ e.calories }} cal</span>{% endif %}
-              </div>
-              {% if e.detail %}<div class="detail">{{ e.detail }}</div>{% endif %}
-              <details class="edit">
-                <summary>Edit</summary>
-                <form method="post" action="{{ url_for('diet_edit', eid=e.id) }}">
-                  <div class="fields">
-                    <select name="day">{% for d in days %}<option value="{{ d }}" {{ 'selected' if d==e.day }}>{{ d }}</option>{% endfor %}</select>
-                    <select name="meal">{% for mt in meals %}<option value="{{ mt }}" {{ 'selected' if mt==e.meal }}>{{ mt }}</option>{% endfor %}</select>
-                    <input type="text" name="name" value="{{ e.name }}" placeholder="Meal" style="flex:1;min-width:140px">
-                    <input type="number" name="calories" value="{{ e.calories or '' }}" placeholder="Cal (optional)" style="width:120px">
-                    <textarea name="detail" placeholder="Ingredients / prep notes">{{ e.detail or '' }}</textarea>
-                    <button class="mini save" type="submit">Save</button>
-                  </div>
-                </form>
-                <form method="post" action="{{ url_for('diet_delete', eid=e.id) }}" onsubmit="return confirm('Delete this meal?');" style="margin-top:0.4rem;">
-                  <button class="mini del" type="submit">Delete</button>
-                </form>
-              </details>
-            </div>
-            {% endfor %}
+            <h3>{{ day }}
+              <span class="tot">{% if day_totals[day].cal %}{{ day_totals[day].cal }} cal{% endif %}{% if day_totals[day].cal and day_totals[day].protein %} &middot; {% endif %}{% if day_totals[day].protein %}{{ day_totals[day].protein }}g protein{% endif %}{% if ev_cal or ev_pro %} <span style="color:#999;font-weight:400;">(incl. everyday)</span>{% endif %}</span>
+            </h3>
+            {% for e in by_day[day] %}{{ entry_card(e) }}{% endfor %}
           </div>
           {% endif %}
         {% endfor %}
@@ -90,10 +108,11 @@
           <h3>Add a meal</h3>
           <form method="post" action="{{ url_for('diet_add') }}">
             <div class="fields">
-              <select name="day" required>{% for d in days %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select>
-              <select name="meal">{% for mt in meals %}<option value="{{ mt }}">{{ mt }}</option>{% endfor %}</select>
-              <input type="text" name="name" placeholder="Meal (e.g. Chicken & rice)" required style="flex:1;min-width:160px">
-              <input type="number" name="calories" placeholder="Cal (optional)" style="width:120px">
+              <select name="day" class="w-md" required>{% for d in diet_days %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select>
+              <select name="meal" class="w-md">{% for mt in meals %}<option value="{{ mt }}">{{ mt }}</option>{% endfor %}</select>
+              <input type="text" name="name" placeholder="Meal (e.g. Chicken & rice)" required class="w-lg">
+              <input type="number" name="calories" placeholder="Cal" class="w-sm">
+              <input type="number" name="protein" placeholder="Protein g" class="w-sm">
               <textarea name="detail" placeholder="Ingredients / prep notes (optional)"></textarea>
               <button class="btn" type="submit">Add</button>
             </div>
