@@ -220,8 +220,13 @@ class WorkoutEntry(db.Model):
     owner = db.Column(db.String(64), index=True)
     day = db.Column(db.String(10))         # Monday..Sunday
     time = db.Column(db.String(20))        # optional, free text e.g. "6:00 AM"
-    title = db.Column(db.String(120))
-    detail = db.Column(db.Text)            # exercises / sets / reps / notes
+    title = db.Column(db.String(120))      # exercise name
+    category = db.Column(db.String(30))    # Back day / Leg day / Arm day / Cardio / Abs ...
+    machine = db.Column(db.String(120))    # machine / equipment
+    muscle = db.Column(db.String(80))      # muscle focus
+    reps = db.Column(db.String(40))        # e.g. "3 x 10"
+    weight = db.Column(db.String(40))      # e.g. "120 lbs"
+    detail = db.Column(db.Text)            # optional notes
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 class MealEntry(db.Model):
@@ -324,8 +329,23 @@ def _migrate_budget_owner():
                     else:
                         conn.execute(text(f"ALTER TABLE {t} ADD COLUMN owner VARCHAR(64)"))
 
+def _migrate_workout_fields():
+    """Add the structured workout columns if an older workout_entry table exists
+    without them. New installs already have them via create_all."""
+    cols = {"category": "VARCHAR(30)", "machine": "VARCHAR(120)", "muscle": "VARCHAR(80)",
+            "reps": "VARCHAR(40)", "weight": "VARCHAR(40)"}
+    with app.app_context():
+        with db.engine.begin() as conn:
+            if "workout_entry" not in set(inspect(conn).get_table_names()):
+                return
+            existing = {c["name"] for c in inspect(conn).get_columns("workout_entry")}
+            for name, typ in cols.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE workout_entry ADD COLUMN {name} {typ}"))
+
 _init_db()
 _migrate_budget_owner()
+_migrate_workout_fields()
 
 # Routes
 @app.route('/')
@@ -1490,6 +1510,7 @@ def budget_disconnect():
 
 WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 MEAL_TYPES = ["Breakfast", "Lunch", "Dinner", "Snack"]
+WORKOUT_CATS = ["Back day", "Leg day", "Arm day", "Chest day", "Cardio", "Abs", "Other"]
 
 def _group_by_day(entries):
     groups = {d: [] for d in WEEK_DAYS}
@@ -1503,10 +1524,25 @@ def _group_by_day(entries):
 def workout():
     if not _is_logged_in():
         return redirect(url_for('login'))
-    entries = WorkoutEntry.query.filter_by(owner=_account_key()).all()
+    key = _account_key()
+    entries = WorkoutEntry.query.filter_by(owner=key).all()
     entries.sort(key=lambda e: (e.time or "~", e.id))
+    day_cats = {d: _get_setting('wksplit_' + d, key, "") for d in WEEK_DAYS}
     return render_template('workout.html', by_day=_group_by_day(entries),
-                           days=WEEK_DAYS, total=len(entries))
+                           days=WEEK_DAYS, cats=WORKOUT_CATS, day_cats=day_cats,
+                           total=len(entries))
+
+@app.route('/workout/split', methods=['POST'])
+def workout_split():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    owner = _account_key()
+    for d in WEEK_DAYS:
+        val = (request.form.get('cat_' + d) or '').strip()[:30]
+        _set_setting('wksplit_' + d, owner, val)
+    db.session.commit()
+    flash("Weekly split saved.")
+    return redirect(url_for('workout'))
 
 @app.route('/workout/add', methods=['POST'])
 def workout_add():
@@ -1515,9 +1551,16 @@ def workout_add():
     day = request.form.get('day')
     title = (request.form.get('title') or '').strip()[:120]
     tm = (request.form.get('time') or '').strip()[:20]
+    cat = (request.form.get('category') or '').strip()[:30]
+    machine = (request.form.get('machine') or '').strip()[:120]
+    muscle = (request.form.get('muscle') or '').strip()[:80]
+    reps = (request.form.get('reps') or '').strip()[:40]
+    weight = (request.form.get('weight') or '').strip()[:40]
     detail = (request.form.get('detail') or '').strip()[:2000]
     if title and day in WEEK_DAYS:
-        db.session.add(WorkoutEntry(owner=_account_key(), day=day, time=tm, title=title, detail=detail))
+        db.session.add(WorkoutEntry(owner=_account_key(), day=day, time=tm, title=title,
+                                    category=cat, machine=machine, muscle=muscle,
+                                    reps=reps, weight=weight, detail=detail))
         db.session.commit()
         flash(f"Added {title}.")
     return redirect(url_for('workout'))
@@ -1533,6 +1576,11 @@ def workout_edit(eid):
             e.day = day
         e.time = (request.form.get('time') or '').strip()[:20]
         e.title = (request.form.get('title') or e.title).strip()[:120]
+        e.category = (request.form.get('category') or '').strip()[:30]
+        e.machine = (request.form.get('machine') or '').strip()[:120]
+        e.muscle = (request.form.get('muscle') or '').strip()[:80]
+        e.reps = (request.form.get('reps') or '').strip()[:40]
+        e.weight = (request.form.get('weight') or '').strip()[:40]
         e.detail = (request.form.get('detail') or '').strip()[:2000]
         db.session.commit()
         flash("Updated.")

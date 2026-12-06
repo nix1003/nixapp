@@ -7,7 +7,7 @@
   <title>Workout Scheduler | NixApp</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <style>
-    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:760px; margin:2rem auto; box-sizing:border-box; }
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:780px; margin:2rem auto; box-sizing:border-box; }
     .wrap h2 { text-align:center; color:#444; margin-top:0; }
     .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
     .day { margin-top:1.4rem; }
@@ -16,18 +16,28 @@
     .entry .top { display:flex; justify-content:space-between; align-items:baseline; gap:0.5rem; }
     .entry .title { font-weight:600; color:#222; }
     .entry .time { color:#1565c0; font-size:0.85rem; white-space:nowrap; }
-    .entry .detail { color:#555; font-size:0.9rem; white-space:pre-wrap; margin-top:0.25rem; }
+    .cat { display:inline-block; background:#eef3ff; color:#1565c0; border:1px solid #cdddff; font-size:0.72rem; padding:0.1rem 0.5rem; border-radius:999px; margin-right:0.4rem; vertical-align:middle; }
+    .meta { margin-top:0.35rem; display:flex; flex-wrap:wrap; gap:0.3rem 0.9rem; font-size:0.88rem; color:#444; }
+    .meta b { color:#777; font-weight:600; }
+    .entry .notes { color:#555; font-size:0.88rem; white-space:pre-wrap; margin-top:0.3rem; }
     .muted { color:#888; font-size:0.9rem; }
     details.edit { margin-top:0.4rem; }
     details.edit summary { cursor:pointer; color:#1565c0; font-size:0.82rem; }
     .fields { display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.5rem; }
     .fields input, .fields select, .fields textarea { padding:0.4rem; border:1px solid #ccc; border-radius:6px; font-size:0.9rem; box-sizing:border-box; }
-    .fields textarea { width:100%; min-height:48px; }
+    .fields textarea { width:100%; min-height:44px; }
     .mini { font-size:0.8rem; padding:0.3rem 0.7rem; border-radius:6px; border:none; cursor:pointer; }
     .mini.save { background:#2e7d32; color:#fff; } .mini.del { background:#fde7e7; color:#b71c1c; }
     .addbox { margin-top:1.5rem; border-top:2px solid #eee; padding-top:1rem; }
     .addbox h3 { margin:0 0 0.6rem; color:#333; font-size:1rem; }
     .btn { background:#1565c0; color:#fff; border:none; padding:0.5rem 1.1rem; border-radius:999px; cursor:pointer; font-size:0.9rem; }
+    .w-sm { width:110px; } .w-md { width:150px; } .w-lg { flex:1; min-width:150px; }
+    .daycat { color:#1565c0; font-size:0.9rem; font-weight:600; }
+    .split { margin-bottom:1rem; border:1px solid #eee; border-radius:8px; padding:0.5rem 0.8rem; }
+    .split summary { cursor:pointer; color:#1565c0; font-weight:600; }
+    .split-grid { display:grid; grid-template-columns:auto 1fr; gap:0.4rem 0.6rem; align-items:center; margin-top:0.7rem; }
+    .split-grid label { color:#444; font-size:0.9rem; }
+    .split-grid select { padding:0.35rem; border:1px solid #ccc; border-radius:6px; font-size:0.9rem; width:100%; }
   </style>
 </head>
 <body>
@@ -48,33 +58,63 @@
           <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
         {% endif %}{% endwith %}
 
+        <details class="split">
+          <summary>Weekly split — set each day&rsquo;s focus</summary>
+          <form method="post" action="{{ url_for('workout_split') }}">
+            <div class="split-grid">
+              {% for day in days %}
+              <label>{{ day }}</label>
+              <select name="cat_{{ day }}">
+                <option value="">— rest / none —</option>
+                {% for c in cats %}<option value="{{ c }}" {{ 'selected' if c==day_cats.get(day) }}>{{ c }}</option>{% endfor %}
+              </select>
+              {% endfor %}
+            </div>
+            <button class="btn" type="submit" style="margin-top:0.7rem;">Save split</button>
+          </form>
+        </details>
+
         {% if total == 0 %}
-          <p class="muted" style="text-align:center;">No workouts scheduled yet. Add your first one below.</p>
+          <p class="muted" style="text-align:center;">No workouts scheduled yet. Set your split above, then add exercises below.</p>
         {% endif %}
 
         {% for day in days %}
-          {% if by_day.get(day) %}
+          {% if by_day.get(day) or day_cats.get(day) %}
           <div class="day">
-            <h3>{{ day }}</h3>
-            {% for e in by_day[day] %}
+            <h3>{{ day }}{% if day_cats.get(day) %} <span class="daycat">&mdash; {{ day_cats[day] }}</span>{% endif %}</h3>
+            {% if not by_day.get(day) %}<p class="muted" style="margin:0.2rem 0;">No exercises yet.</p>{% endif %}
+            {% for e in by_day.get(day, []) %}
             <div class="entry">
               <div class="top">
-                <span class="title">{{ e.title }}</span>
+                <span>{% if e.category %}<span class="cat">{{ e.category }}</span>{% endif %}<span class="title">{{ e.title }}</span></span>
                 {% if e.time %}<span class="time">{{ e.time }}</span>{% endif %}
               </div>
-              {% if e.detail %}<div class="detail">{{ e.detail }}</div>{% endif %}
+              {% if e.machine or e.muscle or e.reps or e.weight %}
+              <div class="meta">
+                {% if e.machine %}<span><b>Machine:</b> {{ e.machine }}</span>{% endif %}
+                {% if e.muscle %}<span><b>Muscle:</b> {{ e.muscle }}</span>{% endif %}
+                {% if e.reps %}<span><b>Reps:</b> {{ e.reps }}</span>{% endif %}
+                {% if e.weight %}<span><b>Weight:</b> {{ e.weight }}</span>{% endif %}
+              </div>
+              {% endif %}
+              {% if e.detail %}<div class="notes">{{ e.detail }}</div>{% endif %}
               <details class="edit">
                 <summary>Edit</summary>
                 <form method="post" action="{{ url_for('workout_edit', eid=e.id) }}">
                   <div class="fields">
-                    <select name="day">{% for d in days %}<option value="{{ d }}" {{ 'selected' if d==e.day }}>{{ d }}</option>{% endfor %}</select>
-                    <input type="text" name="time" value="{{ e.time or '' }}" placeholder="Time (optional)" style="width:130px">
-                    <input type="text" name="title" value="{{ e.title }}" placeholder="Workout" style="flex:1;min-width:140px">
-                    <textarea name="detail" placeholder="Exercises, sets, reps, notes">{{ e.detail or '' }}</textarea>
+                    <select name="day" class="w-md">{% for d in days %}<option value="{{ d }}" {{ 'selected' if d==e.day }}>{{ d }}</option>{% endfor %}</select>
+                    <select name="category" class="w-md"><option value="">Category…</option>{% for c in cats %}<option value="{{ c }}" {{ 'selected' if c==e.category }}>{{ c }}</option>{% endfor %}</select>
+                    <input type="text" name="title" value="{{ e.title }}" placeholder="Exercise" class="w-lg">
+                    <input type="text" name="machine" value="{{ e.machine or '' }}" placeholder="Machine" class="w-md">
+                    <input type="text" name="muscle" value="{{ e.muscle or '' }}" placeholder="Muscle focus" class="w-md">
+                    <input type="text" name="reps" value="{{ e.reps or '' }}" placeholder="Reps (3x10)" class="w-sm">
+                    <input type="text" name="weight" value="{{ e.weight or '' }}" placeholder="Weight" class="w-sm">
+                    <input type="text" name="time" value="{{ e.time or '' }}" placeholder="Time" class="w-sm">
+                    <textarea name="detail" placeholder="Notes (optional)">{{ e.detail or '' }}</textarea>
                     <button class="mini save" type="submit">Save</button>
                   </div>
                 </form>
-                <form method="post" action="{{ url_for('workout_delete', eid=e.id) }}" onsubmit="return confirm('Delete this workout?');" style="margin-top:0.4rem;">
+                <form method="post" action="{{ url_for('workout_delete', eid=e.id) }}" onsubmit="return confirm('Delete this exercise?');" style="margin-top:0.4rem;">
                   <button class="mini del" type="submit">Delete</button>
                 </form>
               </details>
@@ -85,13 +125,18 @@
         {% endfor %}
 
         <div class="addbox">
-          <h3>Add a workout</h3>
+          <h3>Add an exercise</h3>
           <form method="post" action="{{ url_for('workout_add') }}">
             <div class="fields">
-              <select name="day" required>{% for d in days %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select>
-              <input type="text" name="time" placeholder="Time (optional)" style="width:130px">
-              <input type="text" name="title" placeholder="Workout (e.g. Push day)" required style="flex:1;min-width:160px">
-              <textarea name="detail" placeholder="Exercises, sets, reps, notes (optional)"></textarea>
+              <select name="day" class="w-md" required>{% for d in days %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select>
+              <select name="category" class="w-md"><option value="">Category…</option>{% for c in cats %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+              <input type="text" name="title" placeholder="Exercise (e.g. Lat pulldown)" required class="w-lg">
+              <input type="text" name="machine" placeholder="Machine" class="w-md">
+              <input type="text" name="muscle" placeholder="Muscle focus" class="w-md">
+              <input type="text" name="reps" placeholder="Reps (3x10)" class="w-sm">
+              <input type="text" name="weight" placeholder="Weight" class="w-sm">
+              <input type="text" name="time" placeholder="Time" class="w-sm">
+              <textarea name="detail" placeholder="Notes (optional)"></textarea>
               <button class="btn" type="submit">Add</button>
             </div>
           </form>

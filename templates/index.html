@@ -25,7 +25,15 @@
     .signup-btn.primary { background:#1565c0; color:#fff; }
     .signup-btn.ghost { background:#eee; color:#444; }
     .signup-later { display:block; margin-top:0.9rem; background:none; border:none; color:#999; font-size:0.85rem; cursor:pointer; text-decoration:underline; }
-    @media (max-width:600px) { .hdr-actions { top:50%; transform:translateY(-50%); } }
+    @media (max-width:600px) {
+      .hdr-actions { top:50%; transform:translateY(-50%); right:0.5rem; gap:0.25rem; }
+      .hdr-btn { padding:0.25rem 0.5rem; font-size:0.72rem; border-width:1px; }
+      header h1 { font-size:1.1rem; }
+    }
+    @media (max-width:360px) {
+      .hdr-btn { padding:0.2rem 0.4rem; font-size:0.66rem; }
+      header h1 { font-size:1rem; }
+    }
   </style>
 </head>
 <body>
