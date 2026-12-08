@@ -18,7 +18,6 @@
     .fields textarea { width:100%; min-height:56px; resize:vertical; }
     .tick { width:110px; text-transform:uppercase; font-weight:600; }
     .btn { background:#1565c0; color:#fff; border:none; padding:0.5rem 1.1rem; border-radius:999px; cursor:pointer; font-size:0.9rem; }
-    .btn.research { background:#6a1b9a; }
     .trade { border:1px solid #eee; border-radius:10px; padding:0.8rem 1rem; margin-bottom:0.7rem; }
     .trade .head { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; }
     .trade .sym { font-weight:800; font-size:1.1rem; color:#222; letter-spacing:0.02em; }
@@ -37,6 +36,16 @@
     .mini { font-size:0.8rem; padding:0.3rem 0.8rem; border-radius:6px; border:none; cursor:pointer; margin-top:0.4rem; }
     .mini.save { background:#2e7d32; color:#fff; } .mini.del { background:#fde7e7; color:#b71c1c; }
     .muted { color:#888; font-size:0.9rem; text-align:center; }
+    .rulesbox { border:1px solid #e3d7f0; border-radius:10px; margin-bottom:1.3rem; background:#faf7fe; }
+    .rulesbtn { cursor:pointer; padding:0.7rem 1rem; font-weight:700; color:#6a1b9a; list-style:none; outline:none; }
+    .rulesbtn::-webkit-details-marker { display:none; }
+    .rulesbtn::before { content:"\25B8"; margin-right:0.5rem; font-size:0.8em; }
+    details[open] > .rulesbtn::before { content:"\25BE"; }
+    .rulesinner { padding:0 1rem 1rem; }
+    .ruleslist { margin:0.2rem 0 0.8rem; padding-left:1.25rem; color:#333; }
+    .ruleslist li { margin:0.28rem 0; }
+    .editrules { margin-top:0.2rem; } .editrules summary { cursor:pointer; color:#1565c0; font-size:0.85rem; }
+    .rulesta { width:100%; min-height:120px; padding:0.6rem; border:1px solid #ccc; border-radius:6px; font-family:inherit; font-size:0.92rem; box-sizing:border-box; resize:vertical; margin:0.4rem 0 0.6rem; }
   </style>
 </head>
 <body>
@@ -58,18 +67,35 @@
           <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
         {% endif %}{% endwith %}
 
+        <details class="rulesbox">
+          <summary class="rulesbtn">&#128203; Trading rules</summary>
+          <div class="rulesinner">
+            {% if rules %}
+              <ul class="ruleslist">{% for line in rules.split('\n') %}{% if line.strip() %}<li>{{ line.strip() }}</li>{% endif %}{% endfor %}</ul>
+            {% else %}
+              <p class="muted" style="text-align:left; margin:0.3rem 0 0.6rem;">No rules yet &mdash; jot down the checklist you want to follow before every trade.</p>
+            {% endif %}
+            <details class="editrules">
+              <summary>Edit rules</summary>
+              <form method="post" action="{{ url_for('journal_rules') }}">
+                <textarea name="rules" class="rulesta" placeholder="One rule per line, e.g.&#10;Risk max 2% per trade&#10;No trades in the first 15 min&#10;Cut losers at -30%, take profit at +50%">{{ rules or '' }}</textarea>
+                <button class="btn" type="submit">Save rules</button>
+              </form>
+            </details>
+          </div>
+        </details>
+
         <div class="addbox">
           <h3>New entry</h3>
           <form method="post" action="{{ url_for('journal_add') }}">
             <div class="fields">
-              <input id="tickerIn" class="tick" type="text" name="ticker" placeholder="TICKER" maxlength="12" oninput="this.value=this.value.toUpperCase()">
+              <input class="tick" type="text" name="ticker" placeholder="TICKER" maxlength="12" oninput="this.value=this.value.toUpperCase()">
               <select name="opt_type" title="Contract type">{% for o in opt_types %}<option value="{{ o }}">{{ o }}</option>{% endfor %}</select>
               <input type="text" name="strike" placeholder="Strike" style="width:80px">
               <input type="date" name="expiration" title="Expiration" style="width:150px">
               <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
               <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
-              <input type="text" name="price" placeholder="Premium" style="width:90px" title="Entry premium per contract (or share price)">
-              <button type="button" class="btn research" onclick="research(document.getElementById('tickerIn').value)">&#128269; Research</button>
+              <input type="text" name="price" placeholder="Fill price" style="width:90px" title="Fill price — what you paid per contract (or per share)">
               <textarea name="notes" placeholder="Thesis / notes — why you're watching or trading it"></textarea>
               <button class="btn" type="submit">Log it</button>
             </div>
@@ -106,7 +132,7 @@
                   <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
                   <select name="kind">{% for k in kinds %}<option value="{{ k }}" {{ 'selected' if k==t.kind }}>{{ k }}</option>{% endfor %}</select>
                   <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
-                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Premium" style="width:90px">
+                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Fill price" style="width:90px">
                   <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
                   <button class="mini save" type="submit">Save</button>
                 </div>
@@ -124,13 +150,6 @@
     </main>
     <footer>&copy; 2025 NixApp</footer>
   </div>
-  <script>
-    function research(sym){
-      sym = (sym || '').trim().toUpperCase();
-      if(!sym){ alert('Enter a ticker first.'); return; }
-      window.open('https://stockanalysis.com/stocks/' + encodeURIComponent(sym) + '/', '_blank');
-    }
-  </script>
   <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
   <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
 </body>

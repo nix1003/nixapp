@@ -1772,7 +1772,20 @@ def journal():
         return redirect(url_for('login'))
     items = Trade.query.filter_by(owner=_account_key()).all()
     items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
-    return render_template('journal.html', trades=items, kinds=TRADE_KINDS, opt_types=['Call', 'Put', 'Shares'])
+    rules = _get_setting('trading_rules', _account_key(), '')
+    return render_template('journal.html', trades=items, kinds=TRADE_KINDS,
+                           opt_types=['Call', 'Put', 'Shares'], rules=rules)
+
+
+@app.route('/journal/rules', methods=['POST'])
+def journal_rules():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    raw = (request.form.get('rules') or '').replace('\r\n', '\n').replace('\r', '\n')
+    _set_setting('trading_rules', _account_key(), raw.strip()[:20000])
+    db.session.commit()
+    flash('Trading rules saved.')
+    return redirect(url_for('journal'))
 
 @app.route('/journal/add', methods=['POST'])
 def journal_add():
