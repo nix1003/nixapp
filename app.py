@@ -241,6 +241,26 @@ class MealEntry(db.Model):
     protein = db.Column(db.Integer)        # optional, grams
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
+class Note(db.Model):
+    # Private per-user notes. owner is the account key; only that user ever sees them.
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(64), index=True)
+    title = db.Column(db.String(200))
+    body = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+class Trade(db.Model):
+    # Private per-user trading journal entries.
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(64), index=True)
+    ticker = db.Column(db.String(12))
+    kind = db.Column(db.String(16))        # Watch / Buy / Sell / Research / Note
+    shares = db.Column(db.String(20))
+    price = db.Column(db.String(20))
+    notes = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -1515,7 +1535,7 @@ def budget_disconnect():
 
 WEEK_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 MEAL_TYPES = ["Breakfast", "Lunch", "Dinner", "Snack"]
-WORKOUT_CATS = ["Back day", "Leg day", "Arm day", "Chest day", "Cardio", "Abs", "Other"]
+WORKOUT_CATS = ["Chest day", "Back day", "Leg day", "Shoulder day", "Arm day", "Cardio", "Abs", "Other"]
 
 def _group_by_day(entries):
     groups = {d: [] for d in WEEK_DAYS}
@@ -1682,6 +1702,109 @@ def diet_delete(eid):
         db.session.delete(e); db.session.commit()
         flash("Removed.")
     return redirect(url_for('diet'))
+
+# ---------------- Private notes (members and up) ----------------
+
+@app.route('/notes')
+def notes():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    items = Note.query.filter_by(owner=_account_key()).all()
+    items.sort(key=lambda n: (n.updated_at or n.created_at or datetime.min), reverse=True)
+    return render_template('notes.html', notes=items)
+
+@app.route('/notes/add', methods=['POST'])
+def notes_add():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    title = (request.form.get('title') or '').strip()[:200]
+    body = (request.form.get('body') or '').strip()[:20000]
+    if title or body:
+        now = datetime.now(timezone.utc)
+        db.session.add(Note(owner=_account_key(), title=title, body=body, created_at=now, updated_at=now))
+        db.session.commit()
+        flash("Note saved.")
+    return redirect(url_for('notes'))
+
+@app.route('/notes/edit/<int:nid>', methods=['POST'])
+def notes_edit(nid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    n = Note.query.filter_by(id=nid, owner=_account_key()).first()
+    if n:
+        n.title = (request.form.get('title') or '').strip()[:200]
+        n.body = (request.form.get('body') or '').strip()[:20000]
+        n.updated_at = datetime.now(timezone.utc)
+        db.session.commit()
+        flash("Note updated.")
+    return redirect(url_for('notes'))
+
+@app.route('/notes/delete/<int:nid>', methods=['POST'])
+def notes_delete(nid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    n = Note.query.filter_by(id=nid, owner=_account_key()).first()
+    if n:
+        db.session.delete(n); db.session.commit()
+        flash("Note deleted.")
+    return redirect(url_for('notes'))
+
+# ---------------- Trading journal (members and up) ----------------
+
+TRADE_KINDS = ["Watch", "Buy", "Sell", "Research", "Note"]
+
+@app.route('/journal')
+def journal():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    items = Trade.query.filter_by(owner=_account_key()).all()
+    items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
+    return render_template('journal.html', trades=items, kinds=TRADE_KINDS)
+
+@app.route('/journal/add', methods=['POST'])
+def journal_add():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    ticker = (request.form.get('ticker') or '').strip().upper()[:12]
+    kind = request.form.get('kind') or 'Note'
+    shares = (request.form.get('shares') or '').strip()[:20]
+    price = (request.form.get('price') or '').strip()[:20]
+    notes = (request.form.get('notes') or '').strip()[:20000]
+    if ticker or notes:
+        db.session.add(Trade(owner=_account_key(), ticker=ticker,
+                             kind=kind if kind in TRADE_KINDS else 'Note',
+                             shares=shares, price=price, notes=notes,
+                             created_at=datetime.now(timezone.utc)))
+        db.session.commit()
+        flash("Logged to journal.")
+    return redirect(url_for('journal'))
+
+@app.route('/journal/edit/<int:tid>', methods=['POST'])
+def journal_edit(tid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    t = Trade.query.filter_by(id=tid, owner=_account_key()).first()
+    if t:
+        t.ticker = (request.form.get('ticker') or '').strip().upper()[:12]
+        k = request.form.get('kind')
+        if k in TRADE_KINDS:
+            t.kind = k
+        t.shares = (request.form.get('shares') or '').strip()[:20]
+        t.price = (request.form.get('price') or '').strip()[:20]
+        t.notes = (request.form.get('notes') or '').strip()[:20000]
+        db.session.commit()
+        flash("Entry updated.")
+    return redirect(url_for('journal'))
+
+@app.route('/journal/delete/<int:tid>', methods=['POST'])
+def journal_delete(tid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    t = Trade.query.filter_by(id=tid, owner=_account_key()).first()
+    if t:
+        db.session.delete(t); db.session.commit()
+        flash("Entry deleted.")
+    return redirect(url_for('journal'))
 
 # ---------------------------- #
 

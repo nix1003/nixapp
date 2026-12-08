@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="robots" content="noindex">
+  <title>Trading Journal | NixApp</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:740px; margin:2rem auto; box-sizing:border-box; }
+    .wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .lock { text-align:center; color:#888; font-size:0.85rem; margin:-0.5rem 0 1rem; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
+    .addbox { border:1px solid #eee; border-radius:10px; padding:1rem; margin-bottom:1.5rem; }
+    .addbox h3 { margin:0 0 0.6rem; font-size:1rem; color:#333; }
+    .fields { display:flex; flex-wrap:wrap; gap:0.4rem; }
+    .fields input, .fields select, .fields textarea { padding:0.5rem; border:1px solid #ccc; border-radius:6px; font-size:0.92rem; box-sizing:border-box; font-family:inherit; }
+    .fields textarea { width:100%; min-height:56px; resize:vertical; }
+    .tick { width:110px; text-transform:uppercase; font-weight:600; }
+    .btn { background:#1565c0; color:#fff; border:none; padding:0.5rem 1.1rem; border-radius:999px; cursor:pointer; font-size:0.9rem; }
+    .btn.research { background:#6a1b9a; }
+    .trade { border:1px solid #eee; border-radius:10px; padding:0.8rem 1rem; margin-bottom:0.7rem; }
+    .trade .head { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; }
+    .trade .sym { font-weight:800; font-size:1.1rem; color:#222; letter-spacing:0.02em; }
+    .badge { font-size:0.72rem; padding:0.1rem 0.5rem; border-radius:999px; text-transform:uppercase; letter-spacing:0.03em; }
+    .b-Buy { background:#e8f5e9; color:#2e7d32; } .b-Sell { background:#fde7e7; color:#b71c1c; }
+    .b-Watch { background:#fff6e0; color:#a06a00; } .b-Research { background:#eef3ff; color:#1565c0; } .b-Note { background:#eee; color:#555; }
+    .trade .pos { color:#555; font-size:0.9rem; }
+    .trade .nbody { color:#444; white-space:pre-wrap; margin-top:0.35rem; font-size:0.93rem; }
+    .trade .meta { color:#999; font-size:0.78rem; margin-top:0.45rem; }
+    .rlinks { margin-top:0.4rem; font-size:0.82rem; }
+    .rlinks a { color:#6a1b9a; text-decoration:none; margin-right:0.7rem; }
+    .rlinks a:hover { text-decoration:underline; }
+    details.edit { margin-top:0.5rem; } details.edit summary { cursor:pointer; color:#1565c0; font-size:0.82rem; }
+    .mini { font-size:0.8rem; padding:0.3rem 0.8rem; border-radius:6px; border:none; cursor:pointer; margin-top:0.4rem; }
+    .mini.save { background:#2e7d32; color:#fff; } .mini.del { background:#fde7e7; color:#b71c1c; }
+    .muted { color:#888; font-size:0.9rem; text-align:center; }
+  </style>
+</head>
+<body>
+  <div id="particles-js"></div>
+  <div class="content">
+    <header>
+      <a href="{{ url_for('home') }}" class="home-button" aria-label="Home">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="white" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9.75L12 3l9 6.75V21a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V9.75z"/></svg>
+      </a>
+      <h1>NixApp</h1>
+      <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
+    </header>
+
+    <main class="container">
+      <div class="wrap">
+        <h2>Trading Journal</h2>
+        <p class="lock">&#128274; Private to your account.</p>
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
+        <div class="addbox">
+          <h3>New entry</h3>
+          <form method="post" action="{{ url_for('journal_add') }}">
+            <div class="fields">
+              <input id="tickerIn" class="tick" type="text" name="ticker" placeholder="TICKER" maxlength="12" oninput="this.value=this.value.toUpperCase()">
+              <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
+              <input type="text" name="shares" placeholder="Shares" style="width:90px">
+              <input type="text" name="price" placeholder="Price" style="width:90px">
+              <button type="button" class="btn research" onclick="research(document.getElementById('tickerIn').value)">&#128269; Research</button>
+              <textarea name="notes" placeholder="Thesis / notes — why you're watching or trading it"></textarea>
+              <button class="btn" type="submit">Log it</button>
+            </div>
+          </form>
+        </div>
+
+        {% if trades %}
+          {% for t in trades %}
+          <div class="trade">
+            <div class="head">
+              {% if t.ticker %}<span class="sym">{{ t.ticker }}</span>{% endif %}
+              <span class="badge b-{{ t.kind }}">{{ t.kind }}</span>
+              {% if t.shares or t.price %}<span class="pos">{% if t.shares %}{{ t.shares }} sh{% endif %}{% if t.shares and t.price %} @ {% endif %}{% if t.price %}{{ t.price }}{% endif %}</span>{% endif %}
+            </div>
+            {% if t.notes %}<div class="nbody">{{ t.notes }}</div>{% endif %}
+            {% if t.ticker %}
+            <div class="rlinks">Research:
+              <a href="https://stockanalysis.com/stocks/{{ t.ticker }}/" target="_blank" rel="noopener">StockAnalysis</a>
+              <a href="https://finance.yahoo.com/quote/{{ t.ticker }}" target="_blank" rel="noopener">Yahoo</a>
+              <a href="https://finviz.com/quote.ashx?t={{ t.ticker }}" target="_blank" rel="noopener">Finviz</a>
+              <a href="https://www.tradingview.com/symbols/{{ t.ticker }}/" target="_blank" rel="noopener">TradingView</a>
+            </div>
+            {% endif %}
+            <div class="meta">{% if t.created_at %}{{ t.created_at.strftime('%b %d, %Y %I:%M %p') }}{% endif %}</div>
+            <details class="edit">
+              <summary>Edit</summary>
+              <form method="post" action="{{ url_for('journal_edit', tid=t.id) }}">
+                <div class="fields" style="margin-top:0.5rem;">
+                  <input class="tick" type="text" name="ticker" value="{{ t.ticker or '' }}" maxlength="12" oninput="this.value=this.value.toUpperCase()">
+                  <select name="kind">{% for k in kinds %}<option value="{{ k }}" {{ 'selected' if k==t.kind }}>{{ k }}</option>{% endfor %}</select>
+                  <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Shares" style="width:90px">
+                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Price" style="width:90px">
+                  <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
+                  <button class="mini save" type="submit">Save</button>
+                </div>
+              </form>
+              <form method="post" action="{{ url_for('journal_delete', tid=t.id) }}" onsubmit="return confirm('Delete this entry?');">
+                <button class="mini del" type="submit">Delete</button>
+              </form>
+            </details>
+          </div>
+          {% endfor %}
+        {% else %}
+          <p class="muted">No entries yet. Log a ticker above, or hit Research to look one up.</p>
+        {% endif %}
+      </div>
+    </main>
+    <footer>&copy; 2025 NixApp</footer>
+  </div>
+  <script>
+    function research(sym){
+      sym = (sym || '').trim().toUpperCase();
+      if(!sym){ alert('Enter a ticker first.'); return; }
+      window.open('https://stockanalysis.com/stocks/' + encodeURIComponent(sym) + '/', '_blank');
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
+</body>
+</html>
