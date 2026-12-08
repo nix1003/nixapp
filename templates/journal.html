@@ -46,6 +46,15 @@
     .ruleslist li { margin:0.28rem 0; }
     .editrules { margin-top:0.2rem; } .editrules summary { cursor:pointer; color:#1565c0; font-size:0.85rem; }
     .rulesta { width:100%; min-height:120px; padding:0.6rem; border:1px solid #ccc; border-radius:6px; font-family:inherit; font-size:0.92rem; box-sizing:border-box; resize:vertical; margin:0.4rem 0 0.6rem; }
+    .btn.check { background:#00695c; }
+    .rulecheck { display:none; margin-top:0.8rem; border:1px solid #e0e0e0; border-radius:8px; padding:0.7rem 0.9rem; background:#fafafa; font-size:0.9rem; }
+    .rulecheck h4 { margin:0 0 0.4rem; font-size:0.9rem; color:#333; }
+    .rc-metrics { color:#444; margin-bottom:0.5rem; }
+    .rc-metrics span { display:inline-block; margin-right:0.9rem; }
+    .rc-flag { padding:0.28rem 0.5rem; border-radius:5px; margin:0.22rem 0; }
+    .rc-ok { background:#e8f5e9; color:#2e7d32; } .rc-warn { background:#fff6e0; color:#a06a00; } .rc-bad { background:#fde7e7; color:#b71c1c; }
+    .trade .levels { color:#555; font-size:0.85rem; margin-top:0.3rem; }
+    .trade .levels b { color:#333; }
   </style>
 </head>
 <body>
@@ -90,16 +99,19 @@
           <form method="post" action="{{ url_for('journal_add') }}">
             <div class="fields">
               <input class="tick" type="text" name="ticker" placeholder="TICKER" maxlength="12" oninput="this.value=this.value.toUpperCase()">
-              <select name="opt_type" title="Contract type">{% for o in opt_types %}<option value="{{ o }}">{{ o }}</option>{% endfor %}</select>
+              <select name="atype" title="Action">{% for a in actions %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select>
               <input type="text" name="strike" placeholder="Strike" style="width:80px">
               <input type="date" name="expiration" title="Expiration" style="width:150px">
-              <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
               <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
-              <input type="text" name="price" placeholder="Fill price" style="width:90px" title="Fill price — what you paid per contract (or per share)">
-              <textarea name="notes" placeholder="Thesis / notes — why you're watching or trading it"></textarea>
+              <input type="text" name="price" placeholder="Entry" style="width:80px" title="Entry price per contract (or per share)">
+              <input type="text" name="take_profit" placeholder="Take profit" style="width:100px" title="Take-profit target">
+              <input type="text" name="stop_loss" placeholder="Stop loss" style="width:95px" title="Stop-loss price">
+              <textarea name="notes" placeholder="Thesis / notes — setup, why you're taking the trade"></textarea>
+              <button type="button" class="btn check" onclick="checkRules(this.form)">&#9878;&#65039; Check vs rules</button>
               <button class="btn" type="submit">Log it</button>
             </div>
           </form>
+          <div id="ruleCheck" class="rulecheck"></div>
         </div>
 
         {% if trades %}
@@ -112,6 +124,7 @@
               {% if t.shares or t.price %}<span class="pos">{% if t.shares %}{{ t.shares }}{% if t.opt_type in ['Call','Put'] %} ct{% else %} sh{% endif %}{% endif %}{% if t.shares and t.price %} @ {% endif %}{% if t.price %}{{ t.price }}{% endif %}</span>{% endif %}
               {% if t.expiration %}<span class="exp">exp {{ t.expiration }}</span>{% endif %}
             </div>
+            {% if t.take_profit or t.stop_loss %}<div class="levels">{% if t.price %}<b>Entry</b> {{ t.price }}{% endif %}{% if t.take_profit %}{% if t.price %} &middot; {% endif %}&#127919; <b>TP</b> {{ t.take_profit }}{% endif %}{% if t.stop_loss %} &middot; &#128721; <b>SL</b> {{ t.stop_loss }}{% endif %}</div>{% endif %}
             {% if t.notes %}<div class="nbody">{{ t.notes }}</div>{% endif %}
             {% if t.ticker %}
             <div class="rlinks">Research:
@@ -127,12 +140,13 @@
               <form method="post" action="{{ url_for('journal_edit', tid=t.id) }}">
                 <div class="fields" style="margin-top:0.5rem;">
                   <input class="tick" type="text" name="ticker" value="{{ t.ticker or '' }}" maxlength="12" oninput="this.value=this.value.toUpperCase()">
-                  <select name="opt_type" title="Contract type">{% for o in opt_types %}<option value="{{ o }}" {{ 'selected' if o==t.opt_type }}>{{ o }}</option>{% endfor %}</select>
+                  <select name="atype" title="Action">{% for a in actions %}<option value="{{ a }}" {{ 'selected' if a == (t.kind ~ ' ' ~ t.opt_type) }}>{{ a }}</option>{% endfor %}</select>
                   <input type="text" name="strike" value="{{ t.strike or '' }}" placeholder="Strike" style="width:80px">
                   <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
-                  <select name="kind">{% for k in kinds %}<option value="{{ k }}" {{ 'selected' if k==t.kind }}>{{ k }}</option>{% endfor %}</select>
                   <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
-                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Fill price" style="width:90px">
+                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Entry" style="width:80px">
+                  <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="Take profit" style="width:100px">
+                  <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="Stop loss" style="width:95px">
                   <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
                   <button class="mini save" type="submit">Save</button>
                 </div>
@@ -150,6 +164,57 @@
     </main>
     <footer>&copy; 2025 NixApp</footer>
   </div>
+  <script>
+    // Checks the trade in the add form against Nic's finalized rules:
+    // 20% stop, ~$120 per-trade risk cap, $150 daily max, +40% first target, R:R >= 1.
+    function checkRules(f){
+      var box = document.getElementById('ruleCheck');
+      var g = function(n){ var e=f.elements[n]; return e ? (e.value||'').trim() : ''; };
+      var atype = g('atype');
+      var isSell = atype.indexOf('Sell') === 0;
+      var isShares = atype.indexOf('Shares') >= 0;
+      var mult = isShares ? 1 : 100;
+      var entry = parseFloat(g('price')), tp = parseFloat(g('take_profit')), sl = parseFloat(g('stop_loss'));
+      var qty = parseFloat(g('shares')) || 0;
+      if (isNaN(entry) || isNaN(tp) || isNaN(sl)) {
+        box.innerHTML = '<div class="rc-flag rc-warn">Fill in entry, take profit and stop loss to check the trade.</div>';
+        box.style.display = 'block'; return;
+      }
+      var stopPct = (entry - sl) / entry * 100;
+      var tpPct = (tp - entry) / entry * 100;
+      var denom = (entry - sl);
+      var rr = denom !== 0 ? (tp - entry) / denom : 0;
+      var risk = Math.abs(entry - sl) * mult * (qty || 1);
+      var reward = Math.abs(tp - entry) * mult * (qty || 1);
+      var m = function(n){ return '$' + n.toFixed(2); };
+
+      var metrics = '<span>Stop: ' + stopPct.toFixed(1) + '%</span>' +
+                    '<span>Target: ' + tpPct.toFixed(1) + '%</span>' +
+                    '<span>R:R \u2248 ' + rr.toFixed(2) + ' : 1</span>';
+      if (qty) metrics += '<span>Risk ' + m(risk) + ' \u00b7 Reward ' + m(reward) + '</span>';
+
+      var flags = [];
+      var F = function(cls, txt){ flags.push('<div class="rc-flag ' + cls + '">' + txt + '</div>'); };
+      if (isSell) F('rc-warn', 'Sold / credit trade \u2014 these checks assume a long (bought) option; double-check manually.');
+      F(stopPct > 20 ? 'rc-bad' : 'rc-ok',
+        stopPct > 20 ? ('Stop is ' + stopPct.toFixed(1) + '% \u2014 wider than your 20% rule.')
+                     : ('Stop ' + stopPct.toFixed(1) + '% is within your 20% rule.'));
+      F(rr < 1 ? 'rc-bad' : 'rc-ok',
+        rr < 1 ? ('R:R ' + rr.toFixed(2) + ':1 \u2014 below 1:1.')
+               : ('R:R ' + rr.toFixed(2) + ':1 \u2014 better than 1:1.'));
+      if (qty) {
+        if (risk > 150) F('rc-bad', 'Risk ' + m(risk) + ' is over your $150 daily max.');
+        else if (risk > 120) F('rc-warn', 'Risk ' + m(risk) + ' is over your ~$120 per-trade cap.');
+        else F('rc-ok', 'Risk ' + m(risk) + ' is within your $120 cap.');
+      } else {
+        F('rc-warn', 'Add a Qty to check your $ risk against the $120 / $150 limits.');
+      }
+      if (tpPct > 0 && tpPct < 40) F('rc-warn', 'Target ' + tpPct.toFixed(1) + '% is under your +40% first-trim level.');
+
+      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-metrics">' + metrics + '</div>' + flags.join('');
+      box.style.display = 'block';
+    }
+  </script>
   <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
   <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
 </body>

@@ -260,7 +260,9 @@ class Trade(db.Model):
     strike = db.Column(db.String(20))      # strike price (options)
     expiration = db.Column(db.String(20))  # expiration date (options)
     shares = db.Column(db.String(20))      # quantity: contracts (options) or shares
-    price = db.Column(db.String(20))       # entry premium or share price
+    price = db.Column(db.String(20))       # entry price (per contract or per share)
+    take_profit = db.Column(db.String(20)) # take-profit target
+    stop_loss = db.Column(db.String(20))   # stop-loss price
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -372,7 +374,7 @@ def _migrate_workout_fields():
                     conn.execute(text("ALTER TABLE meal_entry ADD COLUMN protein INTEGER"))
             if "trade" in tables:
                 tcols = {c["name"] for c in inspect(conn).get_columns("trade")}
-                for name in ("opt_type", "strike", "expiration"):
+                for name in ("opt_type", "strike", "expiration", "take_profit", "stop_loss"):
                     if name not in tcols:
                         conn.execute(text(f"ALTER TABLE trade ADD COLUMN {name} VARCHAR(20)"))
 
@@ -1765,6 +1767,16 @@ def notes_delete(nid):
 # ---------------- Trading journal (members and up) ----------------
 
 TRADE_KINDS = ["Watch", "Buy", "Sell", "Research", "Note"]
+TRADE_ACTIONS = ["Buy Call", "Sell Call", "Buy Put", "Sell Put", "Buy Shares", "Sell Shares"]
+
+
+def _split_action(action):
+    """'Buy Call' -> ('Buy','Call'). Falls back safely."""
+    action = (action or "").strip()
+    parts = action.split(" ", 1)
+    kind = parts[0] if parts and parts[0] in ("Buy", "Sell") else "Buy"
+    opt = parts[1].strip() if len(parts) > 1 else ""
+    return kind, opt
 
 @app.route('/journal')
 def journal():
@@ -1773,8 +1785,7 @@ def journal():
     items = Trade.query.filter_by(owner=_account_key()).all()
     items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
     rules = _get_setting('trading_rules', _account_key(), '')
-    return render_template('journal.html', trades=items, kinds=TRADE_KINDS,
-                           opt_types=['Call', 'Put', 'Shares'], rules=rules)
+    return render_template('journal.html', trades=items, actions=TRADE_ACTIONS, rules=rules)
 
 
 @app.route('/journal/rules', methods=['POST'])
@@ -1792,18 +1803,19 @@ def journal_add():
     if not _is_logged_in():
         return redirect(url_for('login'))
     ticker = (request.form.get('ticker') or '').strip().upper()[:12]
-    kind = request.form.get('kind') or 'Note'
-    opt_type = (request.form.get('opt_type') or '').strip()[:10]
+    kind, opt_type = _split_action(request.form.get('atype'))
     strike = (request.form.get('strike') or '').strip()[:20]
     expiration = (request.form.get('expiration') or '').strip()[:20]
     shares = (request.form.get('shares') or '').strip()[:20]
     price = (request.form.get('price') or '').strip()[:20]
+    take_profit = (request.form.get('take_profit') or '').strip()[:20]
+    stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
     notes = (request.form.get('notes') or '').strip()[:20000]
     if ticker or notes:
         db.session.add(Trade(owner=_account_key(), ticker=ticker,
-                             kind=kind if kind in TRADE_KINDS else 'Note',
-                             opt_type=opt_type, strike=strike, expiration=expiration,
-                             shares=shares, price=price, notes=notes,
+                             kind=kind, opt_type=opt_type, strike=strike,
+                             expiration=expiration, shares=shares, price=price,
+                             take_profit=take_profit, stop_loss=stop_loss, notes=notes,
                              created_at=datetime.now(timezone.utc)))
         db.session.commit()
         flash("Logged to journal.")
@@ -1816,14 +1828,13 @@ def journal_edit(tid):
     t = Trade.query.filter_by(id=tid, owner=_account_key()).first()
     if t:
         t.ticker = (request.form.get('ticker') or '').strip().upper()[:12]
-        k = request.form.get('kind')
-        if k in TRADE_KINDS:
-            t.kind = k
-        t.opt_type = (request.form.get('opt_type') or '').strip()[:10]
+        t.kind, t.opt_type = _split_action(request.form.get('atype'))
         t.strike = (request.form.get('strike') or '').strip()[:20]
         t.expiration = (request.form.get('expiration') or '').strip()[:20]
         t.shares = (request.form.get('shares') or '').strip()[:20]
         t.price = (request.form.get('price') or '').strip()[:20]
+        t.take_profit = (request.form.get('take_profit') or '').strip()[:20]
+        t.stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
         t.notes = (request.form.get('notes') or '').strip()[:20000]
         db.session.commit()
         flash("Entry updated.")
