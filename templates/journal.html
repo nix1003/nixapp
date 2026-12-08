@@ -26,6 +26,8 @@
     .b-Buy { background:#e8f5e9; color:#2e7d32; } .b-Sell { background:#fde7e7; color:#b71c1c; }
     .b-Watch { background:#fff6e0; color:#a06a00; } .b-Research { background:#eef3ff; color:#1565c0; } .b-Note { background:#eee; color:#555; }
     .trade .pos { color:#555; font-size:0.9rem; }
+    .trade .contract { font-weight:700; color:#6a1b9a; font-size:0.95rem; }
+    .trade .exp { color:#a06a00; font-size:0.8rem; }
     .trade .nbody { color:#444; white-space:pre-wrap; margin-top:0.35rem; font-size:0.93rem; }
     .trade .meta { color:#999; font-size:0.78rem; margin-top:0.45rem; }
     .rlinks { margin-top:0.4rem; font-size:0.82rem; }
@@ -61,9 +63,12 @@
           <form method="post" action="{{ url_for('journal_add') }}">
             <div class="fields">
               <input id="tickerIn" class="tick" type="text" name="ticker" placeholder="TICKER" maxlength="12" oninput="this.value=this.value.toUpperCase()">
+              <select name="opt_type" title="Contract type">{% for o in opt_types %}<option value="{{ o }}">{{ o }}</option>{% endfor %}</select>
+              <input type="text" name="strike" placeholder="Strike" style="width:80px">
+              <input type="date" name="expiration" title="Expiration" style="width:150px">
               <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
-              <input type="text" name="shares" placeholder="Shares" style="width:90px">
-              <input type="text" name="price" placeholder="Price" style="width:90px">
+              <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
+              <input type="text" name="price" placeholder="Premium" style="width:90px" title="Entry premium per contract (or share price)">
               <button type="button" class="btn research" onclick="research(document.getElementById('tickerIn').value)">&#128269; Research</button>
               <textarea name="notes" placeholder="Thesis / notes — why you're watching or trading it"></textarea>
               <button class="btn" type="submit">Log it</button>
@@ -76,8 +81,10 @@
           <div class="trade">
             <div class="head">
               {% if t.ticker %}<span class="sym">{{ t.ticker }}</span>{% endif %}
+              {% if t.opt_type in ['Call','Put'] and (t.strike or t.opt_type) %}<span class="contract">{% if t.strike %}${{ t.strike }} {% endif %}{{ t.opt_type }}</span>{% endif %}
               <span class="badge b-{{ t.kind }}">{{ t.kind }}</span>
-              {% if t.shares or t.price %}<span class="pos">{% if t.shares %}{{ t.shares }} sh{% endif %}{% if t.shares and t.price %} @ {% endif %}{% if t.price %}{{ t.price }}{% endif %}</span>{% endif %}
+              {% if t.shares or t.price %}<span class="pos">{% if t.shares %}{{ t.shares }}{% if t.opt_type in ['Call','Put'] %} ct{% else %} sh{% endif %}{% endif %}{% if t.shares and t.price %} @ {% endif %}{% if t.price %}{{ t.price }}{% endif %}</span>{% endif %}
+              {% if t.expiration %}<span class="exp">exp {{ t.expiration }}</span>{% endif %}
             </div>
             {% if t.notes %}<div class="nbody">{{ t.notes }}</div>{% endif %}
             {% if t.ticker %}
@@ -94,9 +101,12 @@
               <form method="post" action="{{ url_for('journal_edit', tid=t.id) }}">
                 <div class="fields" style="margin-top:0.5rem;">
                   <input class="tick" type="text" name="ticker" value="{{ t.ticker or '' }}" maxlength="12" oninput="this.value=this.value.toUpperCase()">
+                  <select name="opt_type" title="Contract type">{% for o in opt_types %}<option value="{{ o }}" {{ 'selected' if o==t.opt_type }}>{{ o }}</option>{% endfor %}</select>
+                  <input type="text" name="strike" value="{{ t.strike or '' }}" placeholder="Strike" style="width:80px">
+                  <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
                   <select name="kind">{% for k in kinds %}<option value="{{ k }}" {{ 'selected' if k==t.kind }}>{{ k }}</option>{% endfor %}</select>
-                  <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Shares" style="width:90px">
-                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Price" style="width:90px">
+                  <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
+                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Premium" style="width:90px">
                   <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
                   <button class="mini save" type="submit">Save</button>
                 </div>

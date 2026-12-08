@@ -4,26 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <meta name="robots" content="noindex">
-  <title>My Notes | NixApp</title>
+  <title>Notes | NixApp</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <style>
-    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:720px; margin:2rem auto; box-sizing:border-box; }
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:640px; margin:2rem auto; box-sizing:border-box; }
     .wrap h2 { text-align:center; color:#444; margin-top:0; }
-    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
     .lock { text-align:center; color:#888; font-size:0.85rem; margin:-0.5rem 0 1rem; }
-    .addbox { border:1px solid #eee; border-radius:10px; padding:1rem; margin-bottom:1.5rem; }
-    .addbox h3 { margin:0 0 0.6rem; font-size:1rem; color:#333; }
-    .fld { width:100%; padding:0.55rem; border:1px solid #ccc; border-radius:6px; font-size:0.95rem; box-sizing:border-box; margin-bottom:0.5rem; font-family:inherit; }
-    textarea.fld { min-height:90px; resize:vertical; }
-    .btn { background:#1565c0; color:#fff; border:none; padding:0.5rem 1.2rem; border-radius:999px; cursor:pointer; font-size:0.9rem; }
-    .note { border:1px solid #eee; border-radius:10px; padding:0.9rem 1.1rem; margin-bottom:0.8rem; }
-    .note .ntitle { font-weight:700; color:#222; font-size:1.05rem; }
-    .note .nbody { color:#444; white-space:pre-wrap; margin-top:0.35rem; font-size:0.95rem; }
-    .note .meta { color:#999; font-size:0.78rem; margin-top:0.5rem; }
-    details.edit { margin-top:0.5rem; }
-    details.edit summary { cursor:pointer; color:#1565c0; font-size:0.82rem; }
-    .mini { font-size:0.8rem; padding:0.3rem 0.8rem; border-radius:6px; border:none; cursor:pointer; margin-top:0.4rem; }
-    .mini.save { background:#2e7d32; color:#fff; } .mini.del { background:#fde7e7; color:#b71c1c; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; }
+    .newbar { text-align:center; margin-bottom:1.25rem; }
+    .btn { background:#1565c0; color:#fff; border:none; padding:0.6rem 1.3rem; border-radius:999px; cursor:pointer; font-size:0.95rem; }
+    .nlist { display:flex; flex-direction:column; gap:0.6rem; }
+    .ncard { display:block; text-decoration:none; color:inherit; border:1px solid #eee; border-radius:10px; padding:0.9rem 1.1rem; transition:background 0.15s ease, box-shadow 0.15s ease; }
+    .ncard:hover { background:#f7f9ff; box-shadow:0 2px 8px rgba(0,0,0,0.06); }
+    .ncard .t { font-weight:700; color:#222; font-size:1.05rem; }
+    .ncard .p { color:#777; font-size:0.9rem; margin-top:0.2rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .ncard .d { color:#aaa; font-size:0.76rem; margin-top:0.35rem; }
     .muted { color:#888; font-size:0.9rem; text-align:center; }
   </style>
 </head>
@@ -40,42 +35,30 @@
 
     <main class="container">
       <div class="wrap">
-        <h2>My Notes</h2>
-        <p class="lock">&#128274; Private to your account &mdash; only you can see these.</p>
+        <h2>Notes</h2>
+        <p class="lock">&#128274; Private to your account.</p>
         {% with msgs = get_flashed_messages() %}{% if msgs %}
           <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
         {% endif %}{% endwith %}
 
-        <div class="addbox">
-          <h3>New note</h3>
-          <form method="post" action="{{ url_for('notes_add') }}">
-            <input class="fld" type="text" name="title" placeholder="Title (optional)" maxlength="200">
-            <textarea class="fld" name="body" placeholder="Write something..."></textarea>
-            <button class="btn" type="submit">Save note</button>
+        <div class="newbar">
+          <form method="post" action="{{ url_for('notes_new') }}" style="display:inline;">
+            <button class="btn" type="submit">+ New note</button>
           </form>
         </div>
 
         {% if notes %}
+        <div class="nlist">
           {% for n in notes %}
-          <div class="note">
-            {% if n.title %}<div class="ntitle">{{ n.title }}</div>{% endif %}
-            {% if n.body %}<div class="nbody">{{ n.body }}</div>{% endif %}
-            <div class="meta">{% if n.updated_at %}{{ n.updated_at.strftime('%b %d, %Y %I:%M %p') }}{% endif %}</div>
-            <details class="edit">
-              <summary>Edit</summary>
-              <form method="post" action="{{ url_for('notes_edit', nid=n.id) }}">
-                <input class="fld" type="text" name="title" value="{{ n.title or '' }}" placeholder="Title (optional)" maxlength="200" style="margin-top:0.5rem;">
-                <textarea class="fld" name="body" placeholder="Write something...">{{ n.body or '' }}</textarea>
-                <button class="mini save" type="submit">Save</button>
-              </form>
-              <form method="post" action="{{ url_for('notes_delete', nid=n.id) }}" onsubmit="return confirm('Delete this note?');">
-                <button class="mini del" type="submit">Delete</button>
-              </form>
-            </details>
-          </div>
+          <a class="ncard" href="{{ url_for('note_view', nid=n.id) }}">
+            <div class="t">{{ n.title or 'Untitled' }}</div>
+            <div class="p">{{ (n.body or '')[:90] or 'No additional text' }}</div>
+            <div class="d">{% if n.updated_at %}{{ n.updated_at.strftime('%b %d, %Y %I:%M %p') }}{% endif %}</div>
+          </a>
           {% endfor %}
+        </div>
         {% else %}
-          <p class="muted">No notes yet. Write your first one above.</p>
+          <p class="muted">No notes yet. Tap &ldquo;+ New note&rdquo; to start one.</p>
         {% endif %}
       </div>
     </main>

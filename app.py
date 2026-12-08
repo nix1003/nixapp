@@ -256,8 +256,11 @@ class Trade(db.Model):
     owner = db.Column(db.String(64), index=True)
     ticker = db.Column(db.String(12))
     kind = db.Column(db.String(16))        # Watch / Buy / Sell / Research / Note
-    shares = db.Column(db.String(20))
-    price = db.Column(db.String(20))
+    opt_type = db.Column(db.String(10))    # Call / Put / Shares
+    strike = db.Column(db.String(20))      # strike price (options)
+    expiration = db.Column(db.String(20))  # expiration date (options)
+    shares = db.Column(db.String(20))      # quantity: contracts (options) or shares
+    price = db.Column(db.String(20))       # entry premium or share price
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -367,6 +370,11 @@ def _migrate_workout_fields():
                 mcols = {c["name"] for c in inspect(conn).get_columns("meal_entry")}
                 if "protein" not in mcols:
                     conn.execute(text("ALTER TABLE meal_entry ADD COLUMN protein INTEGER"))
+            if "trade" in tables:
+                tcols = {c["name"] for c in inspect(conn).get_columns("trade")}
+                for name in ("opt_type", "strike", "expiration"):
+                    if name not in tcols:
+                        conn.execute(text(f"ALTER TABLE trade ADD COLUMN {name} VARCHAR(20)"))
 
 _init_db()
 _migrate_budget_owner()
@@ -1713,18 +1721,23 @@ def notes():
     items.sort(key=lambda n: (n.updated_at or n.created_at or datetime.min), reverse=True)
     return render_template('notes.html', notes=items)
 
-@app.route('/notes/add', methods=['POST'])
-def notes_add():
+@app.route('/notes/new', methods=['POST'])
+def notes_new():
     if not _is_logged_in():
         return redirect(url_for('login'))
-    title = (request.form.get('title') or '').strip()[:200]
-    body = (request.form.get('body') or '').strip()[:20000]
-    if title or body:
-        now = datetime.now(timezone.utc)
-        db.session.add(Note(owner=_account_key(), title=title, body=body, created_at=now, updated_at=now))
-        db.session.commit()
-        flash("Note saved.")
-    return redirect(url_for('notes'))
+    now = datetime.now(timezone.utc)
+    n = Note(owner=_account_key(), title='', body='', created_at=now, updated_at=now)
+    db.session.add(n); db.session.commit()
+    return redirect(url_for('note_view', nid=n.id))
+
+@app.route('/notes/<int:nid>')
+def note_view(nid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    n = Note.query.filter_by(id=nid, owner=_account_key()).first()
+    if not n:
+        return redirect(url_for('notes'))
+    return render_template('note.html', note=n)
 
 @app.route('/notes/edit/<int:nid>', methods=['POST'])
 def notes_edit(nid):
@@ -1736,8 +1749,8 @@ def notes_edit(nid):
         n.body = (request.form.get('body') or '').strip()[:20000]
         n.updated_at = datetime.now(timezone.utc)
         db.session.commit()
-        flash("Note updated.")
-    return redirect(url_for('notes'))
+        flash("Saved.")
+    return redirect(url_for('note_view', nid=nid))
 
 @app.route('/notes/delete/<int:nid>', methods=['POST'])
 def notes_delete(nid):
@@ -1759,7 +1772,7 @@ def journal():
         return redirect(url_for('login'))
     items = Trade.query.filter_by(owner=_account_key()).all()
     items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
-    return render_template('journal.html', trades=items, kinds=TRADE_KINDS)
+    return render_template('journal.html', trades=items, kinds=TRADE_KINDS, opt_types=['Call', 'Put', 'Shares'])
 
 @app.route('/journal/add', methods=['POST'])
 def journal_add():
@@ -1767,12 +1780,16 @@ def journal_add():
         return redirect(url_for('login'))
     ticker = (request.form.get('ticker') or '').strip().upper()[:12]
     kind = request.form.get('kind') or 'Note'
+    opt_type = (request.form.get('opt_type') or '').strip()[:10]
+    strike = (request.form.get('strike') or '').strip()[:20]
+    expiration = (request.form.get('expiration') or '').strip()[:20]
     shares = (request.form.get('shares') or '').strip()[:20]
     price = (request.form.get('price') or '').strip()[:20]
     notes = (request.form.get('notes') or '').strip()[:20000]
     if ticker or notes:
         db.session.add(Trade(owner=_account_key(), ticker=ticker,
                              kind=kind if kind in TRADE_KINDS else 'Note',
+                             opt_type=opt_type, strike=strike, expiration=expiration,
                              shares=shares, price=price, notes=notes,
                              created_at=datetime.now(timezone.utc)))
         db.session.commit()
@@ -1789,6 +1806,9 @@ def journal_edit(tid):
         k = request.form.get('kind')
         if k in TRADE_KINDS:
             t.kind = k
+        t.opt_type = (request.form.get('opt_type') or '').strip()[:10]
+        t.strike = (request.form.get('strike') or '').strip()[:20]
+        t.expiration = (request.form.get('expiration') or '').strip()[:20]
         t.shares = (request.form.get('shares') or '').strip()[:20]
         t.price = (request.form.get('price') or '').strip()[:20]
         t.notes = (request.form.get('notes') or '').strip()[:20000]
