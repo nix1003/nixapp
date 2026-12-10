@@ -227,18 +227,14 @@
         if (qty) metrics.push('Risk ' + m(risk));
         if (hasBal) metrics.push('Acct ' + m(bal));
         if (qty) {
-          var riskCap = hasBal ? bal * 0.04 : 120;
-          var dailyMax = hasBal ? bal * 0.05 : 150;
-          var capLbl = hasBal ? ('4% = ' + m(riskCap)) : '$120';
-          var dayLbl = hasBal ? ('5% = ' + m(dailyMax)) : '$150';
-          if (risk > dailyMax + 0.005) F('rc-bad', 'Risk ' + m(risk) + ' is over your daily max (' + dayLbl + ').');
-          else if (risk > riskCap + 0.005) F('rc-warn', 'Risk ' + m(risk) + ' is over your per-trade cap (' + capLbl + ').');
-          else F('rc-ok', 'Risk ' + m(risk) + ' is within your per-trade cap (' + capLbl + ').');
+          var limit = hasBal ? bal * 0.05 : 150;
+          var limLbl = hasBal ? ('5% = ' + m(limit)) : '$150';
+          if (risk > limit + 0.005) F('rc-bad', 'Risk ' + m(risk) + ' is over your 5% daily limit (' + limLbl + ').');
+          else F('rc-ok', 'Risk ' + m(risk) + ' is within your 5% limit (' + limLbl + ').');
           if (hasBal) {
             var posVal = prem * mult * qty, posPct = posVal / bal * 100;
-            if (posPct > 20) F('rc-warn', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 over your 15\u201320% size.');
-            else if (posPct < 15) F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 a bit light vs 15\u201320%.');
-            else F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 in your 15\u201320% range.');
+            if (posPct > 25) F('rc-warn', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 over your 25% size.');
+            else F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 within your 25% size.');
           }
         } else {
           F('rc-warn', 'Add a Qty to check your $ risk and position size.');
