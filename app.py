@@ -1785,7 +1785,9 @@ def journal():
     items = Trade.query.filter_by(owner=_account_key()).all()
     items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
     rules = _get_setting('trading_rules', _account_key(), '')
-    return render_template('journal.html', trades=items, actions=TRADE_ACTIONS, rules=rules)
+    balance = _get_setting('account_balance', _account_key(), '')
+    return render_template('journal.html', trades=items, actions=TRADE_ACTIONS,
+                           rules=rules, balance=balance)
 
 
 @app.route('/journal/rules', methods=['POST'])
@@ -1796,6 +1798,18 @@ def journal_rules():
     _set_setting('trading_rules', _account_key(), raw.strip()[:20000])
     db.session.commit()
     flash('Trading rules saved.')
+    return redirect(url_for('journal'))
+
+
+@app.route('/journal/balance', methods=['POST'])
+def journal_balance():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    raw = request.form.get('account_balance') or ''
+    clean = ''.join(c for c in raw if c.isdigit() or c == '.')[:20]
+    _set_setting('account_balance', _account_key(), clean)
+    db.session.commit()
+    flash('Account balance saved.')
     return redirect(url_for('journal'))
 
 @app.route('/journal/add', methods=['POST'])

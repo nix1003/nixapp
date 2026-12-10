@@ -55,6 +55,12 @@
     .rc-ok { background:#e8f5e9; color:#2e7d32; } .rc-warn { background:#fff6e0; color:#a06a00; } .rc-bad { background:#fde7e7; color:#b71c1c; }
     .trade .levels { color:#555; font-size:0.85rem; margin-top:0.3rem; }
     .trade .levels b { color:#333; }
+    .fieldhint { color:#888; font-size:0.8rem; margin:0.55rem 0 0; line-height:1.35; }
+    .rc-sub { color:#888; font-size:0.78rem; margin:-0.1rem 0 0.45rem; }
+    .balbar { display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; margin-bottom:1.1rem; padding:0.6rem 0.85rem; border:1px solid #d9efe9; border-radius:8px; background:#f5fbf9; }
+    .balbar label { font-weight:700; color:#00695c; font-size:0.92rem; }
+    .balbar input { padding:0.45rem; border:1px solid #ccc; border-radius:6px; font-size:0.92rem; }
+    .balnote { color:#888; font-size:0.78rem; }
   </style>
 </head>
 <body>
@@ -94,6 +100,14 @@
           </div>
         </details>
 
+        <form method="post" action="{{ url_for('journal_balance') }}" class="balbar">
+          <label>Account balance $
+            <input type="text" id="acctBal" name="account_balance" value="{{ balance or '' }}" placeholder="e.g. 3000" style="width:110px">
+          </label>
+          <button class="mini save" type="submit">Save</button>
+          <span class="balnote">Sizes your risk cap (4%), daily max (5%) and position-size (15&ndash;20%) checks.</span>
+        </form>
+
         <div class="addbox">
           <h3>New entry</h3>
           <form method="post" action="{{ url_for('journal_add') }}">
@@ -103,14 +117,15 @@
               <input type="text" name="strike" placeholder="Strike" style="width:80px">
               <input type="date" name="expiration" title="Expiration" style="width:150px">
               <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
-              <input type="text" name="price" placeholder="Entry" style="width:80px" title="Entry price per contract (or per share)">
-              <input type="text" name="take_profit" placeholder="Take profit" style="width:100px" title="Take-profit target">
-              <input type="text" name="stop_loss" placeholder="Stop loss" style="width:95px" title="Stop-loss price">
+              <input type="text" name="price" placeholder="Entry $/ct" style="width:90px" title="Entry — the contract's premium, e.g. 1.50 (not the stock price)">
+              <input type="text" name="take_profit" placeholder="TP $/ct" style="width:90px" title="Take profit — the contract's premium at your target, e.g. 2.10">
+              <input type="text" name="stop_loss" placeholder="SL $/ct" style="width:90px" title="Stop loss — the contract's premium at your stop, e.g. 1.20">
               <textarea name="notes" placeholder="Thesis / notes — setup, why you're taking the trade"></textarea>
               <button type="button" class="btn check" onclick="checkRules(this.form)">&#9878;&#65039; Check vs rules</button>
               <button class="btn" type="submit">Log it</button>
             </div>
           </form>
+          <p class="fieldhint">Enter Entry / TP / SL as the <b>contract's premium</b> (e.g. 1.50 &rarr; 2.10 = +40%), not the stock price &mdash; that's what makes the % line up with your rules.</p>
           <div id="ruleCheck" class="rulecheck"></div>
         </div>
 
@@ -144,9 +159,9 @@
                   <input type="text" name="strike" value="{{ t.strike or '' }}" placeholder="Strike" style="width:80px">
                   <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
                   <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
-                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Entry" style="width:80px">
-                  <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="Take profit" style="width:100px">
-                  <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="Stop loss" style="width:95px">
+                  <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Entry $/ct" style="width:90px" title="Contract premium">
+                  <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="TP $/ct" style="width:90px" title="Contract premium at target">
+                  <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="SL $/ct" style="width:90px" title="Contract premium at stop">
                   <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
                   <button class="mini save" type="submit">Save</button>
                 </div>
@@ -176,6 +191,9 @@
       var mult = isShares ? 1 : 100;
       var entry = parseFloat(g('price')), tp = parseFloat(g('take_profit')), sl = parseFloat(g('stop_loss'));
       var qty = parseFloat(g('shares')) || 0;
+      var balEl = document.getElementById('acctBal');
+      var bal = balEl ? parseFloat((balEl.value || '').replace(/[^0-9.]/g, '')) : NaN;
+      var hasBal = !isNaN(bal) && bal > 0;
       if (isNaN(entry) || isNaN(tp) || isNaN(sl)) {
         box.innerHTML = '<div class="rc-flag rc-warn">Fill in entry, take profit and stop loss to check the trade.</div>';
         box.style.display = 'block'; return;
@@ -184,14 +202,15 @@
       var tpPct = (tp - entry) / entry * 100;
       var denom = (entry - sl);
       var rr = denom !== 0 ? (tp - entry) / denom : 0;
-      var risk = Math.abs(entry - sl) * mult * (qty || 1);
-      var reward = Math.abs(tp - entry) * mult * (qty || 1);
+      var risk = Math.round(Math.abs(entry - sl) * mult * (qty || 1) * 100) / 100;
+      var reward = Math.round(Math.abs(tp - entry) * mult * (qty || 1) * 100) / 100;
       var m = function(n){ return '$' + n.toFixed(2); };
 
       var metrics = '<span>Stop: ' + stopPct.toFixed(1) + '%</span>' +
                     '<span>Target: ' + tpPct.toFixed(1) + '%</span>' +
                     '<span>R:R \u2248 ' + rr.toFixed(2) + ' : 1</span>';
       if (qty) metrics += '<span>Risk ' + m(risk) + ' \u00b7 Reward ' + m(reward) + '</span>';
+      if (hasBal) metrics += '<span>Acct ' + m(bal) + '</span>';
 
       var flags = [];
       var F = function(cls, txt){ flags.push('<div class="rc-flag ' + cls + '">' + txt + '</div>'); };
@@ -202,16 +221,27 @@
       F(rr < 1 ? 'rc-bad' : 'rc-ok',
         rr < 1 ? ('R:R ' + rr.toFixed(2) + ':1 \u2014 below 1:1.')
                : ('R:R ' + rr.toFixed(2) + ':1 \u2014 better than 1:1.'));
+      var riskCap = hasBal ? bal * 0.04 : 120;
+      var dailyMax = hasBal ? bal * 0.05 : 150;
+      var capLbl = hasBal ? ('4% = ' + m(riskCap)) : '$120';
+      var dayLbl = hasBal ? ('5% = ' + m(dailyMax)) : '$150';
       if (qty) {
-        if (risk > 150) F('rc-bad', 'Risk ' + m(risk) + ' is over your $150 daily max.');
-        else if (risk > 120) F('rc-warn', 'Risk ' + m(risk) + ' is over your ~$120 per-trade cap.');
-        else F('rc-ok', 'Risk ' + m(risk) + ' is within your $120 cap.');
+        if (risk > dailyMax + 0.005) F('rc-bad', 'Risk ' + m(risk) + ' is over your daily max (' + dayLbl + ').');
+        else if (risk > riskCap + 0.005) F('rc-warn', 'Risk ' + m(risk) + ' is over your per-trade cap (' + capLbl + ').');
+        else F('rc-ok', 'Risk ' + m(risk) + ' is within your per-trade cap (' + capLbl + ').');
+        if (hasBal) {
+          var posVal = entry * mult * qty;
+          var posPct = posVal / bal * 100;
+          if (posPct > 20) F('rc-warn', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 over your 15\u201320% size.');
+          else if (posPct < 15) F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 a bit light vs 15\u201320%.');
+          else F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 in your 15\u201320% range.');
+        }
       } else {
-        F('rc-warn', 'Add a Qty to check your $ risk against the $120 / $150 limits.');
+        F('rc-warn', 'Add a Qty to check your $ risk and position size against your limits.');
       }
       if (tpPct > 0 && tpPct < 40) F('rc-warn', 'Target ' + tpPct.toFixed(1) + '% is under your +40% first-trim level.');
 
-      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-metrics">' + metrics + '</div>' + flags.join('');
+      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-sub">Stop &amp; target % are measured off the contract premium.</div><div class="rc-metrics">' + metrics + '</div>' + flags.join('');
       box.style.display = 'block';
     }
   </script>
