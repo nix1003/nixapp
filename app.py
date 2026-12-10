@@ -260,9 +260,11 @@ class Trade(db.Model):
     strike = db.Column(db.String(20))      # strike price (options)
     expiration = db.Column(db.String(20))  # expiration date (options)
     shares = db.Column(db.String(20))      # quantity: contracts (options) or shares
-    price = db.Column(db.String(20))       # entry price (per contract or per share)
-    take_profit = db.Column(db.String(20)) # take-profit target
-    stop_loss = db.Column(db.String(20))   # stop-loss price
+    price = db.Column(db.String(20))       # option premium per contract (or share price)
+    delta = db.Column(db.String(20))       # option delta (0-1) for stock->premium conversion
+    stock_entry = db.Column(db.String(20)) # underlying price at entry (chart level)
+    take_profit = db.Column(db.String(20)) # target: underlying price (chart level)
+    stop_loss = db.Column(db.String(20))   # stop: underlying price (chart level)
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -374,7 +376,8 @@ def _migrate_workout_fields():
                     conn.execute(text("ALTER TABLE meal_entry ADD COLUMN protein INTEGER"))
             if "trade" in tables:
                 tcols = {c["name"] for c in inspect(conn).get_columns("trade")}
-                for name in ("opt_type", "strike", "expiration", "take_profit", "stop_loss"):
+                for name in ("opt_type", "strike", "expiration", "take_profit",
+                             "stop_loss", "delta", "stock_entry"):
                     if name not in tcols:
                         conn.execute(text(f"ALTER TABLE trade ADD COLUMN {name} VARCHAR(20)"))
 
@@ -1822,6 +1825,8 @@ def journal_add():
     expiration = (request.form.get('expiration') or '').strip()[:20]
     shares = (request.form.get('shares') or '').strip()[:20]
     price = (request.form.get('price') or '').strip()[:20]
+    delta = (request.form.get('delta') or '').strip()[:20]
+    stock_entry = (request.form.get('stock_entry') or '').strip()[:20]
     take_profit = (request.form.get('take_profit') or '').strip()[:20]
     stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
     notes = (request.form.get('notes') or '').strip()[:20000]
@@ -1829,6 +1834,7 @@ def journal_add():
         db.session.add(Trade(owner=_account_key(), ticker=ticker,
                              kind=kind, opt_type=opt_type, strike=strike,
                              expiration=expiration, shares=shares, price=price,
+                             delta=delta, stock_entry=stock_entry,
                              take_profit=take_profit, stop_loss=stop_loss, notes=notes,
                              created_at=datetime.now(timezone.utc)))
         db.session.commit()
@@ -1847,6 +1853,8 @@ def journal_edit(tid):
         t.expiration = (request.form.get('expiration') or '').strip()[:20]
         t.shares = (request.form.get('shares') or '').strip()[:20]
         t.price = (request.form.get('price') or '').strip()[:20]
+        t.delta = (request.form.get('delta') or '').strip()[:20]
+        t.stock_entry = (request.form.get('stock_entry') or '').strip()[:20]
         t.take_profit = (request.form.get('take_profit') or '').strip()[:20]
         t.stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
         t.notes = (request.form.get('notes') or '').strip()[:20000]
