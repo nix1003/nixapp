@@ -266,6 +266,8 @@ class Trade(db.Model):
     take_profit = db.Column(db.String(20)) # target: underlying price (chart level)
     stop_loss = db.Column(db.String(20))   # stop: underlying price (chart level)
     notes = db.Column(db.Text)
+    pnl = db.Column(db.String(20))         # realized profit/loss, set when archived
+    archived = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 # Create tables, and load inventory_seed.json the first time the database is empty
@@ -377,9 +379,11 @@ def _migrate_workout_fields():
             if "trade" in tables:
                 tcols = {c["name"] for c in inspect(conn).get_columns("trade")}
                 for name in ("opt_type", "strike", "expiration", "take_profit",
-                             "stop_loss", "delta", "stock_entry"):
+                             "stop_loss", "delta", "stock_entry", "pnl"):
                     if name not in tcols:
                         conn.execute(text(f"ALTER TABLE trade ADD COLUMN {name} VARCHAR(20)"))
+                if "archived" not in tcols:
+                    conn.execute(text("ALTER TABLE trade ADD COLUMN archived BOOLEAN DEFAULT 0"))
 
 _init_db()
 _migrate_budget_owner()
@@ -1796,10 +1800,24 @@ def journal():
         return redirect(url_for('login'))
     items = Trade.query.filter_by(owner=_account_key()).all()
     items.sort(key=lambda t: (t.created_at or datetime.min), reverse=True)
+    active = [t for t in items if not t.archived]
+    archived = [t for t in items if t.archived]
+
+    def _f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return 0.0
+    net = sum(_f(t.pnl) for t in archived)
+    net_pnl = ('+$%.2f' % net) if net >= 0 else ('-$%.2f' % abs(net))
+    wins = sum(1 for t in archived if _f(t.pnl) > 0)
+    losses = sum(1 for t in archived if _f(t.pnl) < 0)
+
     rules = _get_setting('trading_rules', _account_key(), '')
     balance = _get_setting('account_balance', _account_key(), '')
-    return render_template('journal.html', trades=items, actions=TRADE_ACTIONS,
-                           rules=rules, balance=balance)
+    return render_template('journal.html', active=active, archived=archived,
+                           net_pnl=net_pnl, wins=wins, losses=losses,
+                           actions=TRADE_ACTIONS, rules=rules, balance=balance)
 
 
 @app.route('/journal/rules', methods=['POST'])
@@ -1824,6 +1842,31 @@ def journal_balance():
     flash('Account balance saved.')
     return redirect(url_for('journal'))
 
+
+@app.route('/journal/archive/<int:tid>', methods=['POST'])
+def journal_archive(tid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    t = Trade.query.filter_by(id=tid, owner=_account_key()).first()
+    if t:
+        raw = request.form.get('pnl') or ''
+        t.pnl = ''.join(c for c in raw if c.isdigit() or c in '.-')[:20]
+        t.archived = True
+        db.session.commit()
+        flash('Trade archived.')
+    return redirect(url_for('journal'))
+
+
+@app.route('/journal/unarchive/<int:tid>', methods=['POST'])
+def journal_unarchive(tid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    t = Trade.query.filter_by(id=tid, owner=_account_key()).first()
+    if t:
+        t.archived = False
+        db.session.commit()
+    return redirect(url_for('journal'))
+
 @app.route('/journal/add', methods=['POST'])
 def journal_add():
     if not _is_logged_in():
@@ -1845,6 +1888,7 @@ def journal_add():
                              expiration=expiration, shares=shares, price=price,
                              delta=delta, stock_entry=stock_entry,
                              take_profit=take_profit, stop_loss=stop_loss, notes=notes,
+                             pnl='', archived=False,
                              created_at=datetime.now(timezone.utc)))
         db.session.commit()
         flash("Logged to journal.")
