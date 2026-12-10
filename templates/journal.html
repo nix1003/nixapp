@@ -118,16 +118,15 @@
               <input type="date" name="expiration" title="Expiration" style="width:150px">
               <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
               <input type="text" name="price" placeholder="Premium $/ct" style="width:100px" title="Option premium per contract, e.g. 1.50">
-              <input type="text" name="delta" placeholder="Delta" style="width:70px" title="Option delta from your chain, 0–1 (e.g. 0.45)">
-              <input type="text" name="stock_entry" placeholder="Stock entry" style="width:95px" title="Underlying price at entry (chart)">
-              <input type="text" name="take_profit" placeholder="Stock target" style="width:100px" title="Underlying target price (chart)">
-              <input type="text" name="stop_loss" placeholder="Stock stop" style="width:95px" title="Underlying stop price (chart)">
+              <input type="text" name="stock_entry" placeholder="Stock entry" style="width:95px" title="Stock price at entry (off your chart)">
+              <input type="text" name="take_profit" placeholder="Stock target" style="width:100px" title="Stock target price (off your chart)">
+              <input type="text" name="stop_loss" placeholder="Stock stop" style="width:95px" title="Stock stop price (off your chart)">
               <textarea name="notes" placeholder="Thesis / notes — setup, why you're taking the trade"></textarea>
               <button type="button" class="btn check" onclick="checkRules(this.form)">&#9878;&#65039; Check vs rules</button>
               <button class="btn" type="submit">Log it</button>
             </div>
           </form>
-          <p class="fieldhint">Set your <b>stock</b> entry / target / stop off the chart. Add the option's <b>premium</b> and <b>delta</b> (from your chain) and the check converts the stock move into the contract's % and $ risk.</p>
+          <p class="fieldhint">Enter your <b>stock</b> stop &amp; target off the chart, plus the option <b>premium</b> and <b>qty</b>. Check vs rules gives your R:R, and your $ risk &amp; exits from your rules &mdash; no delta needed.</p>
           <div id="ruleCheck" class="rulecheck"></div>
         </div>
 
@@ -141,7 +140,7 @@
               {% if t.shares or t.price %}<span class="pos">{% if t.shares %}{{ t.shares }}{% if t.opt_type in ['Call','Put'] %} ct{% else %} sh{% endif %}{% endif %}{% if t.shares and t.price %} @ {% endif %}{% if t.price %}{{ t.price }}{% endif %}</span>{% endif %}
               {% if t.expiration %}<span class="exp">exp {{ t.expiration }}</span>{% endif %}
             </div>
-            {% if t.stock_entry or t.take_profit or t.stop_loss %}<div class="levels">Stock{% if t.stock_entry %} <b>{{ t.stock_entry }}</b>{% endif %}{% if t.take_profit %} &#127919; T {{ t.take_profit }}{% endif %}{% if t.stop_loss %} &#128721; S {{ t.stop_loss }}{% endif %}{% if t.delta %} &middot; &#916; {{ t.delta }}{% endif %}</div>{% endif %}
+            {% if t.stock_entry or t.take_profit or t.stop_loss %}<div class="levels">Stock{% if t.stock_entry %} <b>{{ t.stock_entry }}</b>{% endif %}{% if t.take_profit %} &#127919; T {{ t.take_profit }}{% endif %}{% if t.stop_loss %} &#128721; S {{ t.stop_loss }}{% endif %}</div>{% endif %}
             {% if t.notes %}<div class="nbody">{{ t.notes }}</div>{% endif %}
             {% if t.ticker %}
             <div class="rlinks">Research:
@@ -162,10 +161,9 @@
                   <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
                   <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
                   <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Premium $/ct" style="width:100px" title="Option premium per contract">
-                  <input type="text" name="delta" value="{{ t.delta or '' }}" placeholder="Delta" style="width:70px" title="Option delta 0–1">
-                  <input type="text" name="stock_entry" value="{{ t.stock_entry or '' }}" placeholder="Stock entry" style="width:95px" title="Underlying entry (chart)">
-                  <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="Stock target" style="width:100px" title="Underlying target (chart)">
-                  <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="Stock stop" style="width:95px" title="Underlying stop (chart)">
+                  <input type="text" name="stock_entry" value="{{ t.stock_entry or '' }}" placeholder="Stock entry" style="width:95px" title="Stock entry">
+                  <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="Stock target" style="width:100px" title="Stock target">
+                  <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="Stock stop" style="width:95px" title="Stock stop">
                   <textarea name="notes" placeholder="Thesis / notes">{{ t.notes or '' }}</textarea>
                   <button class="mini save" type="submit">Save</button>
                 </div>
@@ -184,85 +182,60 @@
     <footer>&copy; 2025 NixApp</footer>
   </div>
   <script>
-    // Converts a stock-based plan (chart entry/target/stop + option premium & delta)
-    // into the option's % move and $ risk, then checks it against Nic's rules:
-    // 20% stop, +40% first target, R:R >= 1, 4% per-trade / 5% daily / 15-20% size.
+    // R:R comes from your stock entry/target/stop (chart). $ risk, exits and size come
+    // from your option premium and rules (20% stop, +40/+80 trims, 4%/5%/15-20%). No delta.
     function checkRules(f){
       var box = document.getElementById('ruleCheck');
       var g = function(n){ var e = f.elements[n]; return e ? (e.value || '').trim() : ''; };
       var num = function(v){ return parseFloat((v || '').replace(/[^0-9.\-]/g, '')); };
       var atype = g('atype');
-      var isSell = atype.indexOf('Sell') === 0;
-      var isShares = atype.indexOf('Shares') >= 0;
       var isPut = atype.indexOf('Put') >= 0;
-
+      var isShares = atype.indexOf('Shares') >= 0;
+      var mult = isShares ? 1 : 100;
       var prem = num(g('price'));
-      var delta = num(g('delta'));
-      var se = num(g('stock_entry'));
-      var st = num(g('take_profit'));   // stock target
-      var ss = num(g('stop_loss'));     // stock stop
+      var se = num(g('stock_entry')), st = num(g('take_profit')), ss = num(g('stop_loss'));
       var qty = parseFloat(g('shares')) || 0;
       var balEl = document.getElementById('acctBal');
       var bal = balEl ? num(balEl.value) : NaN;
       var hasBal = !isNaN(bal) && bal > 0;
+      var m = function(n){ return '$' + n.toFixed(2); };
 
-      if (isShares) { delta = 1; if (isNaN(prem) || prem <= 0) prem = se; }
-
-      if (isNaN(se) || isNaN(st) || isNaN(ss)) {
-        box.innerHTML = '<div class="rc-flag rc-warn">Enter the stock entry, target and stop to check the trade.</div>';
+      var haveLevels = !isNaN(se) && !isNaN(st) && !isNaN(ss);
+      var havePrem = !isNaN(prem) && prem > 0;
+      if (!haveLevels && !havePrem) {
+        box.innerHTML = '<div class="rc-flag rc-warn">Enter your stock entry / target / stop and the premium to check the trade.</div>';
         box.style.display = 'block'; return;
       }
 
-      // moves in favor / against (puts profit as stock falls, stop sits above entry)
-      var favor  = isPut ? (se - st) : (st - se);
-      var against = isPut ? (ss - se) : (se - ss);
-      var rr = against !== 0 ? favor / against : 0;
+      var metrics = [], flags = [];
+      var F = function(c, t){ flags.push('<div class="rc-flag ' + c + '">' + t + '</div>'); };
 
-      var m = function(n){ return '$' + n.toFixed(2); };
-      var mult = isShares ? 1 : 100;
-      var canPrem = !isNaN(prem) && prem > 0 && !isNaN(delta) && delta > 0;
-
-      var stopPct, tpPct, risk, reward;
-      var metrics = '';
-      if (canPrem) {
-        var premRisk = delta * Math.abs(against);
-        var premReward = delta * Math.abs(favor);
-        stopPct = premRisk / prem * 100;
-        tpPct = premReward / prem * 100;
-        risk = Math.round(premRisk * mult * (qty || 1) * 100) / 100;
-        reward = Math.round(premReward * mult * (qty || 1) * 100) / 100;
-        metrics += '<span>Stop: ' + stopPct.toFixed(1) + '%</span><span>Target: ' + tpPct.toFixed(1) + '%</span>';
-      }
-      metrics += '<span>R:R \u2248 ' + rr.toFixed(2) + ' : 1</span>';
-      if (canPrem && qty) metrics += '<span>Risk ' + m(risk) + ' \u00b7 Reward ' + m(reward) + '</span>';
-      if (hasBal) metrics += '<span>Acct ' + m(bal) + '</span>';
-
-      var flags = [];
-      var F = function(cls, txt){ flags.push('<div class="rc-flag ' + cls + '">' + txt + '</div>'); };
-      if (isSell) F('rc-warn', 'Sold / credit trade \u2014 delta math assumes a long (bought) option; verify manually.');
-
-      F(rr < 1 ? 'rc-bad' : 'rc-ok',
-        rr < 1 ? ('R:R ' + rr.toFixed(2) + ':1 \u2014 below 1:1.') : ('R:R ' + rr.toFixed(2) + ':1 \u2014 better than 1:1.'));
-
-      if (!canPrem) {
-        F('rc-warn', 'Add the premium and delta to check your 20% stop, +40% target and $ risk.');
+      var rr = NaN;
+      if (haveLevels) {
+        var favor = isPut ? (se - st) : (st - se);
+        var against = isPut ? (ss - se) : (se - ss);
+        rr = against !== 0 ? favor / against : 0;
+        metrics.push('R:R \u2248 ' + rr.toFixed(2) + ' : 1');
+        F(rr < 1 ? 'rc-bad' : 'rc-ok', 'R:R ' + rr.toFixed(2) + ':1 \u2014 ' + (rr < 1 ? 'below 1:1.' : 'better than 1:1.'));
       } else {
-        F(stopPct > 20 ? 'rc-bad' : 'rc-ok',
-          stopPct > 20 ? ('Stop \u2248 ' + stopPct.toFixed(1) + '% of premium \u2014 wider than your 20% rule.')
-                       : ('Stop \u2248 ' + stopPct.toFixed(1) + '% of premium \u2014 within your 20% rule.'));
-        if (tpPct > 0 && tpPct < 40) F('rc-warn', 'First target \u2248 ' + tpPct.toFixed(1) + '% \u2014 under your +40% first-trim level.');
+        F('rc-warn', 'Add your stock entry / target / stop to get R:R.');
+      }
 
-        var riskCap = hasBal ? bal * 0.04 : 120;
-        var dailyMax = hasBal ? bal * 0.05 : 150;
-        var capLbl = hasBal ? ('4% = ' + m(riskCap)) : '$120';
-        var dayLbl = hasBal ? ('5% = ' + m(dailyMax)) : '$150';
+      if (havePrem) {
+        var risk = Math.round(prem * 0.20 * mult * (qty || 1) * 100) / 100;
+        metrics.push('Exits ' + m(prem * 0.80) + ' / ' + m(prem * 1.40) + ' / ' + m(prem * 1.80));
+        if (qty) metrics.push('Risk ' + m(risk));
+        if (hasBal) metrics.push('Acct ' + m(bal));
         if (qty) {
+          var riskCap = hasBal ? bal * 0.04 : 120;
+          var dailyMax = hasBal ? bal * 0.05 : 150;
+          var capLbl = hasBal ? ('4% = ' + m(riskCap)) : '$120';
+          var dayLbl = hasBal ? ('5% = ' + m(dailyMax)) : '$150';
           if (risk > dailyMax + 0.005) F('rc-bad', 'Risk ' + m(risk) + ' is over your daily max (' + dayLbl + ').');
           else if (risk > riskCap + 0.005) F('rc-warn', 'Risk ' + m(risk) + ' is over your per-trade cap (' + capLbl + ').');
           else F('rc-ok', 'Risk ' + m(risk) + ' is within your per-trade cap (' + capLbl + ').');
           if (hasBal) {
-            var posVal = prem * mult * qty;
-            var posPct = posVal / bal * 100;
+            var posVal = prem * mult * qty, posPct = posVal / bal * 100;
             if (posPct > 20) F('rc-warn', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 over your 15\u201320% size.');
             else if (posPct < 15) F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 a bit light vs 15\u201320%.');
             else F('rc-ok', 'Position ' + m(posVal) + ' is ' + posPct.toFixed(0) + '% of account \u2014 in your 15\u201320% range.');
@@ -270,9 +243,12 @@
         } else {
           F('rc-warn', 'Add a Qty to check your $ risk and position size.');
         }
+      } else {
+        F('rc-warn', 'Add your premium to check $ risk, exits and position size.');
       }
 
-      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-sub">Stop &amp; target % are the option\u2019s move, estimated from the stock move \u00d7 delta.</div><div class="rc-metrics">' + metrics + '</div>' + flags.join('');
+      var ms = metrics.map(function(x){ return '<span>' + x + '</span>'; }).join('');
+      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-sub">R:R is from your stock levels; $ risk &amp; exits (' + '-20% / +40% / +80% of premium) use your rules.</div><div class="rc-metrics">' + ms + '</div>' + flags.join('');
       box.style.display = 'block';
     }
   </script>

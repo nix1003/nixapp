@@ -1781,6 +1781,15 @@ def _split_action(action):
     opt = parts[1].strip() if len(parts) > 1 else ""
     return kind, opt
 
+
+def _derive_levels(premium):
+    """From an option premium, derive stop (-20%) and the two trims (+40% / +80%)."""
+    try:
+        p = float(premium)
+    except (TypeError, ValueError):
+        return "", "", ""
+    return f"{p * 0.80:.2f}", f"{p * 1.40:.2f}", f"{p * 1.80:.2f}"
+
 @app.route('/journal')
 def journal():
     if not _is_logged_in():
@@ -1825,7 +1834,6 @@ def journal_add():
     expiration = (request.form.get('expiration') or '').strip()[:20]
     shares = (request.form.get('shares') or '').strip()[:20]
     price = (request.form.get('price') or '').strip()[:20]
-    delta = (request.form.get('delta') or '').strip()[:20]
     stock_entry = (request.form.get('stock_entry') or '').strip()[:20]
     take_profit = (request.form.get('take_profit') or '').strip()[:20]
     stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
@@ -1834,7 +1842,7 @@ def journal_add():
         db.session.add(Trade(owner=_account_key(), ticker=ticker,
                              kind=kind, opt_type=opt_type, strike=strike,
                              expiration=expiration, shares=shares, price=price,
-                             delta=delta, stock_entry=stock_entry,
+                             delta='', stock_entry=stock_entry,
                              take_profit=take_profit, stop_loss=stop_loss, notes=notes,
                              created_at=datetime.now(timezone.utc)))
         db.session.commit()
@@ -1853,10 +1861,10 @@ def journal_edit(tid):
         t.expiration = (request.form.get('expiration') or '').strip()[:20]
         t.shares = (request.form.get('shares') or '').strip()[:20]
         t.price = (request.form.get('price') or '').strip()[:20]
-        t.delta = (request.form.get('delta') or '').strip()[:20]
         t.stock_entry = (request.form.get('stock_entry') or '').strip()[:20]
         t.take_profit = (request.form.get('take_profit') or '').strip()[:20]
         t.stop_loss = (request.form.get('stop_loss') or '').strip()[:20]
+        t.delta = ''
         t.notes = (request.form.get('notes') or '').strip()[:20000]
         db.session.commit()
         flash("Entry updated.")
