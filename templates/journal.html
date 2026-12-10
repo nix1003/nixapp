@@ -118,6 +118,7 @@
               <input type="date" name="expiration" title="Expiration" style="width:150px">
               <input type="text" name="shares" placeholder="Qty" style="width:70px" title="Contracts (or shares)">
               <input type="text" name="price" placeholder="Premium $/ct" style="width:100px" title="Option premium per contract, e.g. 1.50">
+              <input type="text" name="delta" placeholder="Delta (opt)" style="width:85px" title="Optional: option delta from your chain (e.g. 0.45) — lets the check tell you your stop as a % of the contract">
               <input type="text" name="stock_entry" placeholder="Stock entry" style="width:95px" title="Stock price at entry (off your chart)">
               <input type="text" name="take_profit" placeholder="Stock target" style="width:100px" title="Stock target price (off your chart)">
               <input type="text" name="stop_loss" placeholder="Stock stop" style="width:95px" title="Stock stop price (off your chart)">
@@ -126,7 +127,7 @@
               <button class="btn" type="submit">Log it</button>
             </div>
           </form>
-          <p class="fieldhint">Enter your <b>stock</b> stop &amp; target off the chart, plus the option <b>premium</b> and <b>qty</b>. Check vs rules gives your R:R, and your $ risk &amp; exits from your rules &mdash; no delta needed.</p>
+          <p class="fieldhint">Enter your <b>stock</b> stop &amp; target off the chart, plus the option <b>premium</b> and <b>qty</b>. Add <b>delta</b> (optional) and it also tells you your stop as a % of the contract vs your &minus;20% rule.</p>
           <div id="ruleCheck" class="rulecheck"></div>
         </div>
 
@@ -161,6 +162,7 @@
                   <input type="date" name="expiration" value="{{ t.expiration or '' }}" title="Expiration" style="width:150px">
                   <input type="text" name="shares" value="{{ t.shares or '' }}" placeholder="Qty" style="width:70px">
                   <input type="text" name="price" value="{{ t.price or '' }}" placeholder="Premium $/ct" style="width:100px" title="Option premium per contract">
+                  <input type="text" name="delta" value="{{ t.delta or '' }}" placeholder="Delta (opt)" style="width:85px" title="Optional option delta">
                   <input type="text" name="stock_entry" value="{{ t.stock_entry or '' }}" placeholder="Stock entry" style="width:95px" title="Stock entry">
                   <input type="text" name="take_profit" value="{{ t.take_profit or '' }}" placeholder="Stock target" style="width:100px" title="Stock target">
                   <input type="text" name="stop_loss" value="{{ t.stop_loss or '' }}" placeholder="Stock stop" style="width:95px" title="Stock stop">
@@ -182,8 +184,9 @@
     <footer>&copy; 2025 NixApp</footer>
   </div>
   <script>
-    // R:R comes from your stock entry/target/stop (chart). $ risk, exits and size come
-    // from your option premium and rules (20% stop, +40/+80 trims, 4%/5%/15-20%). No delta.
+    // R:R from your stock entry/target/stop (chart). Exits & risk from your premium + rules
+    // (-20% stop, +40/+80 trims, 5% / 25%). Optional delta lets us express your stock stop
+    // as a % of the contract and check it against your -20% rule.
     function checkRules(f){
       var box = document.getElementById('ruleCheck');
       var g = function(n){ var e = f.elements[n]; return e ? (e.value || '').trim() : ''; };
@@ -193,6 +196,7 @@
       var isShares = atype.indexOf('Shares') >= 0;
       var mult = isShares ? 1 : 100;
       var prem = num(g('price'));
+      var delta = Math.abs(num(g('delta')));
       var se = num(g('stock_entry')), st = num(g('take_profit')), ss = num(g('stop_loss'));
       var qty = parseFloat(g('shares')) || 0;
       var balEl = document.getElementById('acctBal');
@@ -202,6 +206,7 @@
 
       var haveLevels = !isNaN(se) && !isNaN(st) && !isNaN(ss);
       var havePrem = !isNaN(prem) && prem > 0;
+      var haveDelta = !isNaN(delta) && delta > 0;
       if (!haveLevels && !havePrem) {
         box.innerHTML = '<div class="rc-flag rc-warn">Enter your stock entry / target / stop and the premium to check the trade.</div>';
         box.style.display = 'block'; return;
@@ -222,10 +227,27 @@
       }
 
       if (havePrem) {
-        var risk = Math.round(prem * 0.20 * mult * (qty || 1) * 100) / 100;
+        var risk, stopPctC = NaN;
+        if (haveDelta && haveLevels) {
+          var stockAgainst = Math.abs(isPut ? (ss - se) : (se - ss));
+          var lossPerShare = delta * stockAgainst;        // contract $ move at your stock stop
+          stopPctC = lossPerShare / prem * 100;
+          risk = Math.round(lossPerShare * mult * (qty || 1) * 100) / 100;
+        } else {
+          risk = Math.round(prem * 0.20 * mult * (qty || 1) * 100) / 100;  // assume your -20% rule
+        }
+        if (!isNaN(stopPctC)) metrics.push('Stop ' + stopPctC.toFixed(0) + '% of contract');
         metrics.push('Exits ' + m(prem * 0.80) + ' / ' + m(prem * 1.40) + ' / ' + m(prem * 1.80));
         if (qty) metrics.push('Risk ' + m(risk));
         if (hasBal) metrics.push('Acct ' + m(bal));
+
+        if (!isNaN(stopPctC)) {
+          F(stopPctC > 20.5 ? 'rc-bad' : 'rc-ok',
+            'Stop \u2248 ' + stopPctC.toFixed(0) + '% of the contract \u2014 ' + (stopPctC > 20.5 ? 'wider than your -20% rule.' : 'near your -20% rule.'));
+        } else if (haveLevels) {
+          F('rc-warn', 'Add delta to check your stop as a % of the contract.');
+        }
+
         if (qty) {
           var limit = hasBal ? bal * 0.05 : 150;
           var limLbl = hasBal ? ('5% = ' + m(limit)) : '$150';
@@ -244,7 +266,7 @@
       }
 
       var ms = metrics.map(function(x){ return '<span>' + x + '</span>'; }).join('');
-      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-sub">R:R is from your stock levels; $ risk &amp; exits (' + '-20% / +40% / +80% of premium) use your rules.</div><div class="rc-metrics">' + ms + '</div>' + flags.join('');
+      box.innerHTML = '<h4>Trade vs your rules</h4><div class="rc-sub">R:R is from your stock levels; exits &amp; risk use your premium. Add delta to check the stop vs -20% of the contract.</div><div class="rc-metrics">' + ms + '</div>' + flags.join('');
       box.style.display = 'block';
     }
   </script>
