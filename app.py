@@ -1,10 +1,15 @@
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify, flash, send_file
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from flask_sqlalchemy import SQLAlchemy
 import os
 import json
+import io
+import shutil
+import zipfile
+import tempfile
+import subprocess
 import hmac
 import secrets
 import email
@@ -423,6 +428,96 @@ def update_item():
 
     return jsonify({'status': 'success'})
 
+# ---- File converter (audio/video) via ffmpeg -------------------------------
+CONVERT_TARGETS = ["mp3", "wav", "m4a", "aac", "ogg", "flac",
+                   "mp4", "mov", "webm", "mkv", "gif"]
+_CONVERT_ARGS = {
+    "mp3":  ["-vn", "-c:a", "libmp3lame", "-b:a", "192k"],
+    "wav":  ["-vn"],
+    "m4a":  ["-vn", "-c:a", "aac", "-b:a", "192k"],
+    "aac":  ["-vn", "-c:a", "aac", "-b:a", "192k"],
+    "ogg":  ["-vn", "-c:a", "libvorbis"],
+    "flac": ["-vn"],
+    "mp4":  ["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-movflags", "+faststart"],
+    "mov":  ["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac"],
+    "webm": ["-c:v", "libvpx-vp9", "-b:v", "1M", "-c:a", "libopus"],
+    "mkv":  ["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac"],
+    "gif":  ["-vf", "fps=12,scale=480:-1:flags=lanczos"],
+}
+_CONVERT_MAX_FILES = 20
+
+
+def _ffmpeg_exe():
+    """Prefer the pip-bundled static ffmpeg (imageio-ffmpeg) so no system
+    install is needed on the host; fall back to a system ffmpeg if present."""
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return shutil.which("ffmpeg") or "ffmpeg"
+
+
+@app.route('/convert', methods=['GET', 'POST'])
+def convert():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+
+    if request.method == 'POST':
+        target = (request.form.get('target') or '').lower().strip()
+        if target not in CONVERT_TARGETS:
+            flash('Pick a valid output format.')
+            return redirect(url_for('convert'))
+        files = [f for f in request.files.getlist('files') if f and f.filename]
+        if not files:
+            flash('Choose at least one file to convert.')
+            return redirect(url_for('convert'))
+        files = files[:_CONVERT_MAX_FILES]
+
+        ffmpeg = _ffmpeg_exe()
+        workdir = tempfile.mkdtemp(prefix='nixconv_')
+        try:
+            outputs, errors = [], []
+            for idx, f in enumerate(files):
+                safe = secure_filename(f.filename) or ('file%d' % idx)
+                inpath = os.path.join(workdir, 'in_%d_%s' % (idx, safe))
+                f.save(inpath)
+                base = os.path.splitext(safe)[0] or ('file%d' % idx)
+                outname = '%s.%s' % (base, target)
+                outpath = os.path.join(workdir, 'out_%d_%s' % (idx, outname))
+                cmd = [ffmpeg, '-y', '-nostdin', '-i', inpath] + _CONVERT_ARGS.get(target, []) + [outpath]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, timeout=300)
+                    if proc.returncode == 0 and os.path.exists(outpath) and os.path.getsize(outpath) > 0:
+                        outputs.append((outname, outpath))
+                    else:
+                        errors.append(f.filename)
+                except subprocess.TimeoutExpired:
+                    errors.append(f.filename + ' (timed out)')
+
+            if not outputs:
+                flash('Could not convert: ' + (', '.join(errors) if errors else 'unknown error') +
+                      '. That format may not be convertible to ' + target + '.')
+                return redirect(url_for('convert'))
+
+            if len(outputs) == 1:
+                name, path = outputs[0]
+                with open(path, 'rb') as fh:
+                    data = fh.read()
+                return send_file(io.BytesIO(data), as_attachment=True, download_name=name)
+
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+                for name, path in outputs:
+                    z.write(path, name)
+            buf.seek(0)
+            return send_file(buf, as_attachment=True,
+                             download_name='converted.zip', mimetype='application/zip')
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    return render_template('convert.html', targets=CONVERT_TARGETS)
+
+
 @app.route('/downloads', methods=['GET', 'POST'])
 def downloads():
     is_admin = session.get('user_type') == 'admin'
@@ -433,14 +528,17 @@ def downloads():
         if not is_admin:
             flash('You must be an admin to upload.')
             return redirect(url_for('login'))
-        uploaded_file = request.files['file']
-        safe_name = secure_filename(uploaded_file.filename) if uploaded_file else ''
-        if safe_name:
-            filepath = os.path.join(upload_dir, safe_name)
-            uploaded_file.save(filepath)
-            flash('File uploaded successfully!')
+        uploaded_files = request.files.getlist('file')
+        saved = 0
+        for uploaded_file in uploaded_files:
+            safe_name = secure_filename(uploaded_file.filename) if uploaded_file else ''
+            if safe_name:
+                uploaded_file.save(os.path.join(upload_dir, safe_name))
+                saved += 1
+        if saved:
+            flash('Uploaded %d file%s.' % (saved, '' if saved == 1 else 's'))
         else:
-            flash('Invalid file name.')
+            flash('No valid files selected.')
 
     files = os.listdir(upload_dir)
     return render_template('downloads.html', is_admin=is_admin, files=files)

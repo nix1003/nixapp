@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="robots" content="noindex">
+  <title>File Converter | NixApp</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:640px; margin:2rem auto; box-sizing:border-box; }
+    .wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .lead { text-align:center; color:#777; font-size:0.9rem; margin:-0.4rem 0 1.3rem; }
+    .flash { background:#fff6e0; color:#a06a00; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; font-size:0.9rem; }
+    .drop { border:2px dashed #b9a7e0; border-radius:12px; padding:2rem 1rem; text-align:center; color:#6a1b9a; cursor:pointer; transition:background .15s, border-color .15s; background:#faf7fe; }
+    .drop.drag { background:#f0e8fb; border-color:#6a1b9a; }
+    .drop .big { font-size:1.05rem; font-weight:700; }
+    .drop .sub { font-size:0.82rem; color:#888; margin-top:0.3rem; }
+    .filelist { list-style:none; padding:0; margin:0.9rem 0 0; }
+    .filelist li { display:flex; justify-content:space-between; gap:0.6rem; padding:0.4rem 0.6rem; border:1px solid #eee; border-radius:6px; margin-bottom:0.35rem; font-size:0.86rem; color:#444; }
+    .filelist .sz { color:#999; white-space:nowrap; }
+    .row { display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; justify-content:center; margin-top:1.2rem; }
+    .row label { font-weight:600; color:#333; font-size:0.92rem; }
+    .row select { padding:0.5rem; border:1px solid #ccc; border-radius:6px; font-size:0.95rem; }
+    .btn { background:#1565c0; color:#fff; border:none; padding:0.6rem 1.4rem; border-radius:999px; cursor:pointer; font-size:0.95rem; }
+    .btn:disabled { background:#aaa; cursor:not-allowed; }
+    .note { color:#999; font-size:0.78rem; text-align:center; margin-top:1rem; line-height:1.4; }
+    .fmts { font-size:0.78rem; color:#777; text-align:center; margin-top:0.3rem; }
+    .spin { display:none; text-align:center; color:#6a1b9a; font-size:0.9rem; margin-top:0.9rem; }
+  </style>
+</head>
+<body>
+  <div id="particles-js"></div>
+  <div class="content">
+    <header>
+      <a href="{{ url_for('home') }}" class="home-button" aria-label="Home">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="white" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9.75L12 3l9 6.75V21a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V9.75z"/></svg>
+      </a>
+      <h1>NixApp</h1>
+      <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
+    </header>
+
+    <main class="container">
+      <div class="wrap">
+        <h2>File Converter</h2>
+        <p class="lead">Drop in your own files and convert them &mdash; audio &amp; video.</p>
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
+        <form id="convForm" method="POST" enctype="multipart/form-data">
+          <div id="drop" class="drop">
+            <div class="big">Drop files here</div>
+            <div class="sub">or click to choose &mdash; you can pick several at once</div>
+            <input id="fileInput" type="file" name="files" multiple style="display:none;">
+          </div>
+          <ul id="filelist" class="filelist"></ul>
+
+          <div class="row">
+            <label for="target">Convert to</label>
+            <select id="target" name="target">
+              <optgroup label="Audio">
+                {% for t in targets if t in ['mp3','wav','m4a','aac','ogg','flac'] %}<option value="{{ t }}">{{ t|upper }}</option>{% endfor %}
+              </optgroup>
+              <optgroup label="Video">
+                {% for t in targets if t in ['mp4','mov','webm','mkv','gif'] %}<option value="{{ t }}">{{ t|upper }}</option>{% endfor %}
+              </optgroup>
+            </select>
+            <button id="goBtn" class="btn" type="submit" disabled>Convert</button>
+          </div>
+          <div class="fmts">Picking an audio format from a video pulls just the audio out.</div>
+          <div id="spin" class="spin">Converting&hellip; this can take a bit for video. Your download will start when it's done.</div>
+        </form>
+
+        <p class="note">Files are converted on the server and handed straight back &mdash; nothing is saved. One file comes back on its own; several come back as a zip. Up to 20 at a time.</p>
+      </div>
+    </main>
+    <footer>&copy; 2025 NixApp</footer>
+  </div>
+
+  <script>
+    var input = document.getElementById('fileInput');
+    var drop = document.getElementById('drop');
+    var list = document.getElementById('filelist');
+    var goBtn = document.getElementById('goBtn');
+
+    function fmtSize(b){ if(b<1024) return b+' B'; if(b<1048576) return (b/1024).toFixed(0)+' KB'; return (b/1048576).toFixed(1)+' MB'; }
+    function render(){
+      list.innerHTML = '';
+      var fs = input.files;
+      for (var i=0; i<fs.length; i++){
+        var li = document.createElement('li');
+        var name = document.createElement('span'); name.textContent = fs[i].name;
+        var sz = document.createElement('span'); sz.className='sz'; sz.textContent = fmtSize(fs[i].size);
+        li.appendChild(name); li.appendChild(sz); list.appendChild(li);
+      }
+      goBtn.disabled = fs.length === 0;
+    }
+    drop.addEventListener('click', function(){ input.click(); });
+    input.addEventListener('change', render);
+    ['dragenter','dragover'].forEach(function(ev){
+      drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('drag'); });
+    });
+    ['dragleave','drop'].forEach(function(ev){
+      drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('drag'); });
+    });
+    drop.addEventListener('drop', function(e){
+      var dt = e.dataTransfer; if(!dt || !dt.files || !dt.files.length) return;
+      // assign dropped files to the input so they submit with the form
+      try { input.files = dt.files; } catch(err){
+        var d = new DataTransfer();
+        for (var i=0;i<dt.files.length;i++) d.items.add(dt.files[i]);
+        input.files = d.files;
+      }
+      render();
+    });
+    document.getElementById('convForm').addEventListener('submit', function(){
+      if (input.files.length){ goBtn.disabled = true; goBtn.textContent='Working…'; document.getElementById('spin').style.display='block'; }
+    });
+  </script>
+  <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
+</body>
+</html>
