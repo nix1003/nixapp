@@ -275,6 +275,15 @@ class Trade(db.Model):
     archived = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
+
+class ShortLink(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(40), index=True)
+    slug = db.Column(db.String(40), index=True)
+    target = db.Column(db.Text)
+    clicks = db.Column(db.Integer, default=0)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
 # Create tables, and load inventory_seed.json the first time the database is empty
 def _init_db():
     seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inventory_seed.json")
@@ -427,6 +436,82 @@ def update_item():
     db.session.commit()
 
     return jsonify({'status': 'success'})
+
+# ---- URL shortener ---------------------------------------------------------
+_SLUG_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"  # no look-alike chars
+
+
+def _gen_slug(n=6):
+    return ''.join(secrets.choice(_SLUG_ALPHABET) for _ in range(n))
+
+
+def _unique_slug():
+    for _ in range(25):
+        s = _gen_slug()
+        if not ShortLink.query.filter_by(slug=s).first():
+            return s
+    return _gen_slug(9)
+
+
+@app.route('/short', methods=['GET', 'POST'])
+def short():
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    if request.method == 'POST':
+        target = (request.form.get('target') or '').strip()
+        if target.lower().startswith(('javascript:', 'data:', 'vbscript:', 'file:')):
+            flash('Only http:// and https:// links are allowed.')
+            return redirect(url_for('short'))
+        if '://' not in target:
+            target = 'https://' + target
+        sp = urlsplit(target)
+        if sp.scheme.lower() not in ('http', 'https') or not sp.netloc:
+            flash('Enter a valid http:// or https:// link.')
+            return redirect(url_for('short'))
+        custom = (request.form.get('slug') or '').strip()
+        if custom:
+            if not re.match(r'^[A-Za-z0-9_-]{1,32}$', custom):
+                flash('Alias can only use letters, numbers, - and _.')
+                return redirect(url_for('short'))
+            if ShortLink.query.filter_by(slug=custom).first():
+                flash('That alias is already taken \u2014 pick another.')
+                return redirect(url_for('short'))
+            slug = custom
+        else:
+            slug = _unique_slug()
+        db.session.add(ShortLink(owner=_account_key(), slug=slug, target=target,
+                                 clicks=0, created_at=datetime.now(timezone.utc)))
+        db.session.commit()
+        flash('Short link created: /go/%s' % slug)
+        return redirect(url_for('short'))
+    links = ShortLink.query.filter_by(owner=_account_key()).all()
+    links.sort(key=lambda l: (l.created_at or datetime.min), reverse=True)
+    return render_template('short.html', links=links)
+
+
+@app.route('/go/<slug>')
+def go(slug):
+    link = ShortLink.query.filter_by(slug=slug).first()
+    if not link:
+        return 'Short link not found.', 404
+    try:
+        link.clicks = (link.clicks or 0) + 1
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+    return redirect(link.target, code=302)
+
+
+@app.route('/short/delete/<int:lid>', methods=['POST'])
+def short_delete(lid):
+    if not _is_logged_in():
+        return redirect(url_for('login'))
+    link = ShortLink.query.filter_by(id=lid, owner=_account_key()).first()
+    if link:
+        db.session.delete(link)
+        db.session.commit()
+    return redirect(url_for('short'))
+
 
 # ---- File converter (audio/video) via ffmpeg -------------------------------
 CONVERT_TARGETS = ["mp3", "wav", "m4a", "aac", "ogg", "flac",

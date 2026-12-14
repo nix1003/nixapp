@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="robots" content="noindex">
+  <title>Link Shortener | NixApp</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <style>
+    .wrap { background:#fff; border-radius:8px; padding:1.75rem 1.5rem; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:100%; max-width:720px; margin:2rem auto; box-sizing:border-box; }
+    .wrap h2 { text-align:center; color:#444; margin-top:0; }
+    .lead { text-align:center; color:#777; font-size:0.9rem; margin:-0.4rem 0 1.3rem; }
+    .flash { background:#e8f5e9; color:#2e7d32; border-radius:6px; padding:0.6rem 0.9rem; margin-bottom:1rem; text-align:center; font-size:0.9rem; }
+    .addbox { border:1px solid #eee; border-radius:10px; padding:1rem; margin-bottom:1.5rem; }
+    .addbox .fields { display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; }
+    .addbox input { padding:0.55rem; border:1px solid #ccc; border-radius:6px; font-size:0.92rem; box-sizing:border-box; }
+    .urlin { flex:1 1 320px; min-width:0; }
+    .aliasin { width:150px; }
+    .prefix { color:#888; font-size:0.85rem; }
+    .btn { background:#1565c0; color:#fff; border:none; padding:0.55rem 1.2rem; border-radius:999px; cursor:pointer; font-size:0.92rem; }
+    .link { border:1px solid #eee; border-radius:10px; padding:0.8rem 1rem; margin-bottom:0.7rem; }
+    .link .top { display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; }
+    .link .shorturl { font-weight:700; color:#1565c0; text-decoration:none; }
+    .link .shorturl:hover { text-decoration:underline; }
+    .copy { background:#eef3ff; color:#1565c0; border:none; border-radius:6px; padding:0.25rem 0.6rem; font-size:0.78rem; cursor:pointer; }
+    .clicks { margin-left:auto; color:#777; font-size:0.82rem; white-space:nowrap; }
+    .link .target { color:#777; font-size:0.84rem; margin-top:0.35rem; word-break:break-all; }
+    .link .del { background:#fde7e7; color:#b71c1c; border:none; border-radius:6px; padding:0.25rem 0.7rem; font-size:0.78rem; cursor:pointer; margin-top:0.45rem; }
+    .muted { color:#888; font-size:0.9rem; text-align:center; }
+  </style>
+</head>
+<body>
+  <div id="particles-js"></div>
+  <div class="content">
+    <header>
+      <a href="{{ url_for('home') }}" class="home-button" aria-label="Home">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="white" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9.75L12 3l9 6.75V21a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V9.75z"/></svg>
+      </a>
+      <h1>NixApp</h1>
+      <a href="{{ url_for('logout') }}"><button id="loginBtn">Logout</button></a>
+    </header>
+
+    <main class="container">
+      <div class="wrap">
+        <h2>Link Shortener</h2>
+        <p class="lead">Turn a long link into a short <strong>nixapp.org/go/&hellip;</strong> one.</p>
+        {% with msgs = get_flashed_messages() %}{% if msgs %}
+          <div class="flash">{% for m in msgs %}<div>{{ m }}</div>{% endfor %}</div>
+        {% endif %}{% endwith %}
+
+        <div class="addbox">
+          <form method="post" action="{{ url_for('short') }}">
+            <div class="fields">
+              <input class="urlin" type="text" name="target" placeholder="Paste a long URL (https://&hellip;)" required>
+              <span class="prefix">/go/</span>
+              <input class="aliasin" type="text" name="slug" placeholder="custom alias (optional)" maxlength="32">
+              <button class="btn" type="submit">Shorten</button>
+            </div>
+          </form>
+        </div>
+
+        {% if links %}
+          {% for l in links %}
+          <div class="link">
+            <div class="top">
+              {% set shorturl = url_for('go', slug=l.slug, _external=True) %}
+              <a class="shorturl" href="{{ shorturl }}" target="_blank" rel="noopener">{{ shorturl }}</a>
+              <button class="copy" type="button" data-url="{{ shorturl }}" onclick="copyLink(this)">Copy</button>
+              <span class="clicks">{{ l.clicks or 0 }} click{{ '' if (l.clicks or 0) == 1 else 's' }}</span>
+            </div>
+            <div class="target">&rarr; {{ l.target }}</div>
+            <form method="post" action="{{ url_for('short_delete', lid=l.id) }}" onsubmit="return confirm('Delete this short link?');">
+              <button class="del" type="submit">Delete</button>
+            </form>
+          </div>
+          {% endfor %}
+        {% else %}
+          <p class="muted">No links yet. Paste one above to get your first short link.</p>
+        {% endif %}
+      </div>
+    </main>
+    <footer>&copy; 2025 NixApp</footer>
+  </div>
+
+  <script>
+    function copyLink(btn){
+      var url = btn.getAttribute('data-url');
+      navigator.clipboard.writeText(url).then(function(){
+        var old = btn.textContent; btn.textContent = 'Copied!';
+        setTimeout(function(){ btn.textContent = old; }, 1200);
+      });
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script>particlesJS.load('particles-js', '{{ url_for("static", filename="particles.json") }}');</script>
+</body>
+</html>
