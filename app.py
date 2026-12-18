@@ -628,6 +628,25 @@ def downloads():
     files = os.listdir(upload_dir)
     return render_template('downloads.html', is_admin=is_admin, files=files)
 
+
+@app.route('/downloads/all')
+def downloads_all():
+    upload_dir = os.path.join('static', 'uploads')
+    names = []
+    if os.path.isdir(upload_dir):
+        names = [n for n in os.listdir(upload_dir)
+                 if os.path.isfile(os.path.join(upload_dir, n))]
+    if not names:
+        flash('No files to download.')
+        return redirect(url_for('downloads'))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            z.write(os.path.join(upload_dir, n), n)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True,
+                     download_name='nixapp-files.zip', mimetype='application/zip')
+
 # <-- Added: Delete uploaded file route
 @app.route('/delete-file', methods=['POST'])
 def delete_file():

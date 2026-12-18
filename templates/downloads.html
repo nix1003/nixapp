@@ -57,6 +57,9 @@
       <div class="project-card" style="max-width: 600px; margin: 2rem auto;">
         <h3>Uploaded Files</h3>
         {% if files %}
+          <div style="text-align:center; margin:0.4rem 0 0.9rem;">
+            <a href="{{ url_for('downloads_all') }}" class="view-button">&#11015; Download all ({{ files|length }})</a>
+          </div>
           <ul style="text-align: left;">
             {% for file in files %}
               <li>
